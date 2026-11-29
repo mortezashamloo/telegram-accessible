@@ -91,19 +91,74 @@ def _port_mehran_rejects(rejects):
         if target.name == "WalletActivity.java" and target.exists():
             # the wallet's two toolbar buttons get names a screen reader can say
             t = target.read_text(encoding="utf-8")
-            old1 = ("        scanItem = menu.addItem(2, R.drawable.scan_qr);\n"
-                    "        scanItem.setOnClickListener(v -> {\n")
-            new1 = ("        scanItem = menu.addItem(2, R.drawable.scan_qr);\n"
-                    "        scanItem.setContentDescription(LocaleController.getString(R.string.WalletScanQRCode));\n"
-                    "        scanItem.setOnClickListener(v -> {\n")
-            old2 = "        menu.addItem(1, R.drawable.ic_ab_other).setOnClickListener(v -> {\n"
-            new2 = ("        final ActionBarMenuItem moreItem = menu.addItem(1, R.drawable.ic_ab_other);\n"
-                    "        moreItem.setContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));\n"
-                    "        moreItem.setOnClickListener(v -> {\n")
-            if t.count(old1) == 1 and t.count(old2) == 1:
-                target.write_text(t.replace(old1, new1, 1).replace(old2, new2, 1), encoding="utf-8")
+            scan_old = ("        scanItem = menu.addItem(2, R.drawable.scan_qr);\n"
+                        "        scanItem.setOnClickListener(v -> {\n")
+            scan_new = ("        scanItem = menu.addItem(2, R.drawable.scan_qr);\n"
+                        "        scanItem.setContentDescription(LocaleController.getString(R.string.WalletScanQRCode));\n"
+                        "        scanItem.setOnClickListener(v -> {\n")
+            more_variants = [
+                # Telegram 13.2.2
+                ("        menu.addItem(1, R.drawable.ic_ab_other).setOnClickListener(v -> {\n",
+                 "        final ActionBarMenuItem moreItem = menu.addItem(1, R.drawable.ic_ab_other);\n"
+                 "        moreItem.setContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));\n"
+                 "        moreItem.setOnClickListener(v -> {\n"),
+                # Telegram 13.3.0
+                ("        otherItem.setOnClickListener(v -> {\n",
+                 "        otherItem.setContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));\n"
+                 "        otherItem.setOnClickListener(v -> {\n"),
+            ]
+            if t.count(scan_old) == 1 and "R.string.WalletScanQRCode" not in t:
+                t = t.replace(scan_old, scan_new, 1)
+            more_ok = "moreItem.setContentDescription" in t or "otherItem.setContentDescription" in t
+            for mo, mn in more_variants:
+                if not more_ok and t.count(mo) == 1:
+                    t = t.replace(mo, mn, 1)
+                    more_ok = True
+            if "R.string.WalletScanQRCode" in t and more_ok:
+                target.write_text(t, encoding="utf-8")
                 done = True
                 print("mehran-a11y.patch: redone by hand for the newest Telegram: WalletActivity toolbar buttons")
+        elif target.name == "RecordedAudioPlayerView.java" and target.exists():
+            # the fork's accessibility code in this view needs a few imports; upstream rearranged the import block
+            t = target.read_text(encoding="utf-8")
+            need = ["android.graphics.Rect", "android.os.Bundle", "android.view.accessibility.AccessibilityEvent",
+                    "android.view.accessibility.AccessibilityNodeInfo", "androidx.annotation.Nullable",
+                    "androidx.core.view.ViewCompat", "androidx.core.view.accessibility.AccessibilityNodeInfoCompat",
+                    "androidx.customview.widget.ExploreByTouchHelper", "org.telegram.messenger.R", "java.util.List"]
+            missing = [x for x in need if ("import %s;" % x) not in t]
+            m = list(re.finditer(r"(?m)^import [^\n]*;\n", t))
+            if m:
+                add = "".join("import %s;\n" % x for x in missing)
+                pos = m[-1].end()
+                target.write_text(t[:pos] + add + t[pos:], encoding="utf-8")
+                done = True
+                print("mehran-a11y.patch: redone by hand for the newest Telegram: RecordedAudioPlayerView imports (%d added)" % len(missing))
+        elif target.name == "ChatActivityEnterView.java" and target.exists():
+            # the voice / video button: the container is the one screen-reader stop, the icon inside is hidden from it
+            t = target.read_text(encoding="utf-8")
+            desc = ("        audioVideoSendButton.setContentDescription(getString(isInVideoMode() ? "
+                    "R.string.AccDescrVideoMessage : R.string.AccDescrVoiceMessage));\n")
+            ev = "        audioVideoSendButton.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_FOCUSED);\n"
+            hid = ("        audioVideoSendButton.setImportantForAccessibility("
+                   "View.IMPORTANT_FOR_ACCESSIBILITY_NO);\n")
+            ev_new = "        audioVideoButtonContainer.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_FOCUSED);\n"
+            alpha_old = ("            if (audioVideoSendButton != null) {\n"
+                         "                iconChanges.playTogether(ObjectAnimator.ofFloat(audioVideoButtonContainer, View.ALPHA, 0));\n")
+            alpha_new = ("            if (audioVideoSendButton != null) {\n"
+                         "                iconChanges.playTogether(ObjectAnimator.ofFloat(audioVideoButtonContainer, View.ALPHA, HIDDEN_BUTTON_ALPHA));\n")
+            ok = True
+            if t.count(desc) == 1 and t.count(ev) == 1:
+                t = t.replace(desc, hid, 1).replace(ev, ev_new, 1)
+            elif ev_new not in t:
+                ok = False
+            if t.count(alpha_old) == 1:
+                t = t.replace(alpha_old, alpha_new, 1)
+            elif alpha_new not in t:
+                ok = False
+            if ok and "HIDDEN_BUTTON_ALPHA =" in t:
+                target.write_text(t, encoding="utf-8")
+                done = True
+                print("mehran-a11y.patch: redone by hand for the newest Telegram: ChatActivityEnterView voice/video button")
         if done:
             rp.unlink()
         else:
