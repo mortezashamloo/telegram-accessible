@@ -406,7 +406,14 @@ jobs:
         if: ${{ always() && matrix.name == 'universal' }}
         run: |
           mkdir -p telegram/TMessagesProj/config
-          KEYSTORE_FILE=$(find telegram -name "*.keystore" 2>/dev/null | head -n 1)
+          KEYSTORE_FILE=""
+          for f in telegram/TMessagesProj/config/release.keystore telegram/TMessagesProj/config/a11y-release.keystore; do
+            if [ -f "$f" ]; then KEYSTORE_FILE="$f"; break; fi
+          done
+          if [ -z "$KEYSTORE_FILE" ]; then
+            # no "| head": with pipefail it can end the step with an error when find has more than one hit
+            KEYSTORE_FILE=$(find telegram -name "*.keystore" -print -quit 2>/dev/null || true)
+          fi
           if [ -n "$KEYSTORE_FILE" ] && [ -f "$KEYSTORE_FILE" ]; then
             echo "Found keystore at $KEYSTORE_FILE, copying to default path..."
             cp "$KEYSTORE_FILE" telegram/TMessagesProj/config/a11y-release.keystore
