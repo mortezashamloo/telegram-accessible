@@ -1,4 +1,4 @@
-name: Build APK (3 versions)
+name: Build APK
 
 on:
   workflow_dispatch:
@@ -26,6 +26,16 @@ on:
         description: 'Release Description (Change Log - optional; type \n for a new line)'
         default: ''
         required: false
+      versions:
+        type: choice
+        description: 'Which APKs to build'
+        options:
+          - 'all'
+          - 'universal'
+          - 'arm64-v8a (arm8a)'
+          - 'armeabi-v7a (arm7)'
+        default: 'all'
+        required: true
       telegram_ref:
         type: string
         description: 'Telegram source version: a commit or branch. Default = the tested 13.2.2. Type master for the newest (the accessibility patch may not fit it yet)'
@@ -40,7 +50,28 @@ jobs:
   # Runs first and quickly: a wrong or already used release tag is found now, not after the long builds.
   check:
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
     steps:
+      - name: Choose which APKs to build
+        id: pick
+        env:
+          VERSIONS: ${{ inputs.versions }}
+        run: |
+          set -e
+          U='{"name":"universal","abi":""'
+          A='{"name":"arm64-v8a","abi":"arm64-v8a"'
+          V='{"name":"armeabi-v7a","abi":"armeabi-v7a"'
+          # "primary" marks the one build that also saves the Telegram clone cache and the keystore
+          case "$VERSIONS" in
+            "universal")           LIST="$U,\"primary\":true}" ;;
+            "arm64-v8a (arm8a)")   LIST="$A,\"primary\":true}" ;;
+            "armeabi-v7a (arm7)")  LIST="$V,\"primary\":true}" ;;
+            *)                     LIST="$U,\"primary\":true},$A,\"primary\":false},$V,\"primary\":false}" ;;
+          esac
+          echo "matrix=[$LIST]" >> "$GITHUB_OUTPUT"
+          echo "Building: ${VERSIONS:-all}"
+
       - name: Check release settings
         if: ${{ inputs.create_release == 'Yes' }}
         env:
@@ -67,7 +98,7 @@ jobs:
           fi
           echo "Release tag '$TAG' is free."
 
-  # Three builds in parallel: universal (all CPU types), arm64-v8a ("arm8a") and armeabi-v7a ("arm7").
+  # The builds chosen in 'versions' run in parallel: universal (all CPU types), arm64-v8a ("arm8a") and armeabi-v7a ("arm7").
   build:
     needs: check
     runs-on: ubuntu-latest
@@ -75,13 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: universal
-            abi: ''
-          - name: arm64-v8a
-            abi: 'arm64-v8a'
-          - name: armeabi-v7a
-            abi: 'armeabi-v7a'
+        include: ${{ fromJSON(needs.check.outputs.matrix) }}
 
     steps:
       - name: Checkout this repo
@@ -142,7 +167,7 @@ jobs:
           fi
 
       - name: Save clean Telegram clone to cache
-        if: steps.cache_telegram.outputs.cache-hit != 'true' && matrix.name == 'universal'
+        if: steps.cache_telegram.outputs.cache-hit != 'true' && matrix.primary == true
         uses: actions/cache/save@v4
         with:
           path: telegram
@@ -328,7 +353,7 @@ jobs:
           A11Y_KEYSTORE_BASE64: ${{ secrets.A11Y_KEYSTORE_BASE64 }}
         run: |
           if [ -z "$A11Y_KEYSTORE_BASE64" ]; then
-            echo "::warning::A11Y_KEYSTORE_BASE64 is not set, so each of the three builds may be signed with a different key and you could not update from one to another. Save the keystore as that secret first."
+            echo "::warning::A11Y_KEYSTORE_BASE64 is not set, so each build may be signed with a different key and you could not update from one to another. Save the keystore as that secret first."
           fi
 
       # Builds for one CPU type only: the app module keeps just that ABI, and the native library is built for it only.
@@ -403,7 +428,7 @@ jobs:
           fi
 
       - name: Prepare Keystore File for Artifact
-        if: ${{ always() && matrix.name == 'universal' }}
+        if: ${{ always() && matrix.primary == true }}
         run: |
           mkdir -p telegram/TMessagesProj/config
           KEYSTORE_FILE=""
@@ -423,7 +448,7 @@ jobs:
           fi
 
       - name: Upload keystore (save once as secret for updates)
-        if: ${{ always() && matrix.name == 'universal' }}
+        if: ${{ always() && matrix.primary == true }}
         uses: actions/upload-artifact@v4
         with:
           name: a11y-release-keystore
@@ -439,13 +464,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Only when create_release = Yes and all three builds worked: one release with the three APKs.
+  # Only when create_release = Yes and every chosen build worked: one release with those APKs.
   release:
     needs: build
     if: ${{ inputs.create_release == 'Yes' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Download the three APKs
+      - name: Download the APKs
         uses: actions/download-artifact@v4
         with:
           pattern: telegram-accessible-*
@@ -479,8 +504,8 @@ jobs:
           for NAME in universal arm64-v8a armeabi-v7a; do
             SRC="dist/telegram-accessible-${NAME}.apk"
             if [ ! -f "$SRC" ]; then
-              echo "ERROR: $SRC is missing"
-              exit 1
+              echo "$SRC was not built in this run (not chosen), skipped"
+              continue
             fi
             OUT="telegram-accessible-${TAG}-${NAME}.apk"
             cp "$SRC" "$OUT"
@@ -489,6 +514,10 @@ jobs:
               DEBUG="$DEBUG $NAME"
             fi
           done
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "ERROR: no APK found to put in the release"
+            exit 1
+          fi
           EXTRA=()
           if [ -n "$DEBUG" ]; then
             NOTES="$NOTES"$'\n\n'"Note: the release build failed for:$DEBUG, so those APKs are debug builds."
