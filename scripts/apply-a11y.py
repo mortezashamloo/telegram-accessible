@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import html
 import shutil
+import subprocess
 import sys
 import wave
 import struct
@@ -3456,6 +3457,43 @@ def patch_gradle_agp9_compat() -> None:
     if t2 != t:
         gp.write_text(t2, encoding="utf-8")
         print("gradle.properties: dropped android.defaults.buildfeatures.buildconfig (Android Gradle Plugin %s)" % m.group(1))
+
+
+def patch_twidget_submodule() -> None:
+    """Mehran's fork draws Telegram's widgets with his own twidget (the renderer that gives the screen reader the
+    widget tree: Renderer::accessibility_json). His patch moves the submodule to his fork and commit, but a patch
+    cannot fetch a submodule, so the checkout made before the patch still holds Telegram's twidget and the native
+    build stops with "no member named accessibility_json". Read the wanted commit and URL out of the patch and fetch it."""
+    patch = SCRIPTS / "mehran-a11y.patch"
+    sub = ROOT.parent / "TMessagesProj/jni/twidget/twidget"
+    if not patch.exists() or not sub.exists() or not any(sub.iterdir()):
+        return
+    txt = patch.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"diff --git a/TMessagesProj/jni/twidget/twidget b/TMessagesProj/jni/twidget/twidget\n"
+                  r"(?:(?!diff --git).)*?\n\+Subproject commit ([0-9a-f]{40})", txt, re.S)
+    if not m:
+        return
+    want = m.group(1)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(sub)] + list(args), capture_output=True, text=True)
+
+    cur = git("rev-parse", "HEAD").stdout.strip()
+    if cur == want:
+        print("twidget already at %s" % want[:9])
+        return
+    gm = (ROOT.parent / ".gitmodules").read_text(encoding="utf-8")
+    um = re.search(r"path = TMessagesProj/jni/twidget/twidget\s+url = (\S+)", gm)
+    url = um.group(1) if um else "https://github.com/mehranlatifi83/twidget.git"
+    git("remote", "remove", "a11y-fork")
+    git("remote", "add", "a11y-fork", url)
+    r = git("fetch", "--depth", "1", "a11y-fork", want)
+    if r.returncode != 0:
+        r = git("fetch", "a11y-fork")
+    c = git("checkout", "-q", "--detach", want)
+    if c.returncode != 0:
+        raise SystemExit("ERROR: could not get twidget %s from %s: %s" % (want[:9], url, (r.stderr + c.stderr).strip()[-300:]))
+    print("twidget: %s -> %s (%s)" % (cur[:9], want[:9], url))
 
 
 # ---- legacy versions, used only when the fork patch is NOT applied (plain upstream tree) ----
@@ -8165,6 +8203,7 @@ def main() -> int:
     print("Using scripts dir:", SCRIPTS.resolve())
     apply_mehran_patch()
     patch_gradle_agp9_compat()
+    patch_twidget_submodule()
     MEHRAN = Path("telegram/.a11y-mehran-applied").exists()
     patch_remove_mehran_reaction_actions()
     patch_app_name()
