@@ -3439,6 +3439,25 @@ def patch_forward_no_quote_lifecycle() -> None:
     print("Forward without quote flag lifecycle OK" if ok else "WARN: some anchors not found (no-quote flag lifecycle)")
 
 
+def patch_gradle_agp9_compat() -> None:
+    """Telegram 13.4.0 moved to Android Gradle Plugin 9, which refuses the old global option
+    android.defaults.buildfeatures.buildconfig ("is deprecated ... Failed to apply plugin com.android.internal.library").
+    The modules that need BuildConfig switch it on themselves (buildFeatures { buildConfig = true }), so the line is
+    dropped, but only for AGP 9 and newer: older Telegram versions keep it."""
+    top = ROOT.parent / "build.gradle"
+    gp = ROOT.parent / "gradle.properties"
+    if not top.exists() or not gp.exists():
+        return
+    m = re.search(r"com\.android\.tools\.build:gradle:(\d+)\.", top.read_text(encoding="utf-8"))
+    if not m or int(m.group(1)) < 9:
+        return
+    t = gp.read_text(encoding="utf-8")
+    t2 = re.sub(r"(?m)^android\.defaults\.buildfeatures\.buildconfig=.*\r?\n", "", t)
+    if t2 != t:
+        gp.write_text(t2, encoding="utf-8")
+        print("gradle.properties: dropped android.defaults.buildfeatures.buildconfig (Android Gradle Plugin %s)" % m.group(1))
+
+
 # ---- legacy versions, used only when the fork patch is NOT applied (plain upstream tree) ----
 def patch_dialogcell_preview_muted_status_legacy() -> None:
     """
@@ -8145,6 +8164,7 @@ def main() -> int:
         return 1
     print("Using scripts dir:", SCRIPTS.resolve())
     apply_mehran_patch()
+    patch_gradle_agp9_compat()
     MEHRAN = Path("telegram/.a11y-mehran-applied").exists()
     patch_remove_mehran_reaction_actions()
     patch_app_name()
