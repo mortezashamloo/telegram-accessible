@@ -3373,6 +3373,72 @@ def patch_forward_choice_setting() -> None:
     print("Forward choice setting (Accessible Settings, default Off) OK")
 
 
+def patch_forward_no_quote_lifecycle() -> None:
+    """Keeps "forward without quote" for the WHOLE forward action.
+
+    Before, SendMessagesHelper dropped the one-shot flag after the first forward request, so a forward to several
+    chats (or one that needs several requests) was without quote only for the first of them. Now the flag drops
+    shortly after the last request is built. A normal Forward (menu item, or the selection bar with the prompt
+    switch off) clears a flag left over from a cancelled forward without quote.
+    Must run after patch_forward_menu_extras()."""
+    marker = "a11y-fork: no-quote flag lifecycle"
+    smh = JAVA / "org/telegram/messenger/SendMessagesHelper.java"
+    ca = JAVA / "org/telegram/ui/ChatActivity.java"
+    if not smh.exists() or not ca.exists():
+        print("WARN: SendMessagesHelper/ChatActivity missing (no-quote flag lifecycle)")
+        return
+    t = smh.read_text(encoding="utf-8")
+    old = "org.telegram.ui.ChatActivity.IS_FORWARD_NO_QUOTE = false;"
+    if old in t and "a11yScheduleNoQuoteReset" not in t:
+        if t.count(old) != 1:
+            print("WARN: SendMessagesHelper no-quote reset not unique (no-quote flag lifecycle)")
+            return
+        t = t.replace(old, "org.telegram.ui.ChatActivity.a11yScheduleNoQuoteReset(); // " + marker, 1)
+        smh.write_text(t, encoding="utf-8")
+    c = ca.read_text(encoding="utf-8")
+    ok = True
+    if "a11yScheduleNoQuoteReset" not in c:
+        decl = "public static boolean IS_FORWARD_NO_QUOTE = false;\n"
+        if c.count(decl) == 1:
+            method = (
+                "    private static boolean a11yNoQuoteResetPending;\n"
+                "    // " + marker + ": one forward action can build several requests (several chats picked, several\n"
+                "    // source chats, 100+ messages): the flag stays up for all of them and drops a moment after the last one\n"
+                "    public static void a11yScheduleNoQuoteReset() {\n"
+                "        if (a11yNoQuoteResetPending) {\n"
+                "            return;\n"
+                "        }\n"
+                "        a11yNoQuoteResetPending = true;\n"
+                "        AndroidUtilities.runOnUIThread(() -> {\n"
+                "            IS_FORWARD_NO_QUOTE = false;\n"
+                "            a11yNoQuoteResetPending = false;\n"
+                "        }, 2500);\n"
+                "    }\n\n"
+            )
+            c = c.replace(decl, decl + "\n" + method.rstrip("\n") + "\n", 1)
+        else:
+            ok = False
+    if "// " + marker + ": normal forward" not in c:
+        head = ("        // a11y-fork: multi-select forward without quote\n")
+        if c.count(head) == 1:
+            c = c.replace(head, head +
+                "        if (!a11ySkipPrompt && !org.telegram.messenger.A11yConfig.getForwardChoice()) { // " + marker + ": normal forward\n"
+                "            IS_FORWARD_NO_QUOTE = false;\n"
+                "        }\n", 1)
+        else:
+            ok = False
+        po = "    private void processSelectedOption(int option) {\n"
+        if c.count(po) == 1:
+            c = c.replace(po, po +
+                "        if (option == OPTION_FORWARD) { // " + marker + ": normal forward\n"
+                "            IS_FORWARD_NO_QUOTE = false;\n"
+                "        }\n", 1)
+        else:
+            ok = False
+    ca.write_text(c, encoding="utf-8")
+    print("Forward without quote flag lifecycle OK" if ok else "WARN: some anchors not found (no-quote flag lifecycle)")
+
+
 # ---- legacy versions, used only when the fork patch is NOT applied (plain upstream tree) ----
 def patch_dialogcell_preview_muted_status_legacy() -> None:
     """
@@ -5634,13 +5700,17 @@ def patch_old_menu_hides_tabs() -> None:
         "            animatorTabsVisible.setValue(visible && !org.telegram.messenger.A11yConfig.getOldStyleMenu(), true);\n"
         "        }\n",
         "MainTabsActivity setTabsVisible")
+    # Telegram 13.4 calls checkOptionalTabs() and checkReplacedFragments(false) between these two lines
+    _mt_text = mt.read_text(encoding="utf-8") if mt.exists() else ""
+    _onres_mid = ("        checkOptionalTabs();\n        checkReplacedFragments(false);\n"
+                  if "        checkOptionalTabs();\n        checkReplacedFragments(false);\n\n        showAccountChangeHint();\n" in _mt_text else "")
     _gate_once(
         mt,
-        "        checkUnreadCount(true);\n"
+        "        checkUnreadCount(true);\n" + _onres_mid +
         "\n"
         "        showAccountChangeHint();\n"
         "    }\n",
-        "        checkUnreadCount(true);\n"
+        "        checkUnreadCount(true);\n" + _onres_mid +
         "\n"
         "        showAccountChangeHint();\n"
         "        a11yInstance = new java.lang.ref.WeakReference<>(this); // a11y-fork: apply the old-style menu's tabs state\n"
@@ -6483,6 +6553,8 @@ def patch_old_menu_extras() -> None:
     th_end = "        io.addGap();\n        io.add(R.drawable.outline_groups_24, getString(R.string.NewGroup)"
     bt_start = "        TLRPC.TL_attachMenuBots menuBots = MediaDataController.getInstance(UserConfig.selectedAccount).getAttachMenuBots();\n"
     bt_end = "        if (getUserConfig().showCallsTab) {\n"
+    if t.count(bt_end) != 1:
+        bt_end = "        if (getMessagesController().callsTabShown()) {\n"  # Telegram 13.4
     for name, marker in (("theme start", th_start), ("theme end", th_end), ("bots start", bt_start), ("bots end", bt_end)):
         if t.count(marker) != 1:
             print("WARN: old-style menu extras: %s marker found %d times" % (name, t.count(marker)))
@@ -8082,6 +8154,7 @@ def main() -> int:
     patch_dialogcell_name_then_type()
     patch_hide_share_and_comment()
     patch_forward_menu_extras()
+    patch_forward_no_quote_lifecycle()
     # Shared end-anchor order: Bot Buttons -> Reactions -> Select (Select last).
     patch_longpress_message_menu()
     patch_photo_longpress_message_options()
