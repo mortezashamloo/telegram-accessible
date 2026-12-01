@@ -6,6 +6,7 @@ TalkBack-friendly patches for official [Telegram Android](https://github.com/DrK
 
 > This is an **accessibility fork kit** (patches + CI), not the official Telegram app.  
 > Package id: `com.shamloo.telegram.accessible` (installs **next to** official Telegram).
+> Based on Telegram for Android **13.4.0 (7371)**, with Mehran Latifi's accessibility fork (`scripts/mehran-a11y.patch`). In the GitHub Actions form you choose which APKs to build (`versions`: all, universal, arm8a, arm7) and the Telegram version (`telegram_ref`).
 
 ---
 
@@ -95,6 +96,7 @@ Not affiliated with Telegram FZ-LLC. Use at your own risk.
 
 > این یک **کیت دسترس‌پذیری** است (پچ + CI)، نه اپ رسمی تلگرام.  
 > شناسه پکیج: `com.shamloo.telegram.accessible` (کنار تلگرام رسمی نصب می‌شود).
+> بر پایه‌ی تلگرام اندروید **۱۳.۴.۰ (7371)** و فورک دسترس‌پذیری مهران لطیفی (`scripts/mehran-a11y.patch`). در فرم GitHub Actions می‌توانی انتخاب کنی کدام APK ساخته شود (`versions`: all، universal، arm8a، arm7) و کدام نسخه‌ی تلگرام (`telegram_ref`).
 
 ## قابلیت‌ها (TalkBack)
 
