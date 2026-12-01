@@ -386,17 +386,33 @@ jobs:
       - name: Build APK
         working-directory: telegram
         run: |
-          set -e
+          set -e -o pipefail
           chmod +x gradlew
-          if ./gradlew :TMessagesProj_App:assembleAfatRelease --stacktrace --no-daemon; then
+          if ./gradlew :TMessagesProj_App:assembleAfatRelease --stacktrace --no-daemon 2>&1 | tee "$RUNNER_TEMP/gradle-release.log"; then
             echo "BUILD_VARIANT=release" >> "$GITHUB_ENV"
           else
             echo "Release failed — falling back to afatDebug"
-            ./gradlew :TMessagesProj_App:assembleAfatDebug --stacktrace --no-daemon
+            ./gradlew :TMessagesProj_App:assembleAfatDebug --stacktrace --no-daemon 2>&1 | tee "$RUNNER_TEMP/gradle-debug.log"
             echo "BUILD_VARIANT=debug" >> "$GITHUB_ENV"
           fi
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
+
+      # When the build fails, the log itself is hard to get at: show the compile errors as annotations on the run page
+      - name: Show build errors
+        if: ${{ failure() }}
+        run: |
+          for f in "$RUNNER_TEMP/gradle-debug.log" "$RUNNER_TEMP/gradle-release.log"; do
+            [ -f "$f" ] || continue
+            echo "== $f"
+            grep -E "error:|What went wrong|Execution failed|cannot find symbol|Could not " "$f" | head -10 | while IFS= read -r line; do
+              echo "::error::${line:0:400}"
+            done
+            grep -E "^Caused by|symbol:|location:" "$f" | head -10 | while IFS= read -r line; do
+              echo "::notice::${line:0:400}"
+            done
+            break
+          done
 
       - name: Find APK
         id: apk
