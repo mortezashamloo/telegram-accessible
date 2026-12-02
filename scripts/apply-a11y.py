@@ -6621,6 +6621,11 @@ def patch_old_menu_extras() -> None:
     c = t.index(bt_start, b)
     d = t.index(bt_end, c)
     theme_block = t[a:b]
+    # Telegram 13.3+ puts its own "gap, Contacts, Calls" between the theme switch and New Group: they are not part of
+    # the theme switch and would show twice in the old-style menu
+    _gap = theme_block.find("        io.addGap();\n")
+    if _gap >= 0:
+        theme_block = theme_block[:_gap]
     bots_block = t[c:d]
     # keep only the declaration and the balanced `if (launchActivity != null ...) { ... }` block: upstream may wrap it
     # in an else { } of its own (a wallet check), whose closing brace must not be copied along
