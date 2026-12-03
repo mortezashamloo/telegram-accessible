@@ -119,6 +119,15 @@ def _port_mehran_rejects(rejects):
                 target.write_text(t, encoding="utf-8")
                 done = True
                 print("mehran-a11y.patch: redone by hand for the newest Telegram: WalletActivity toolbar buttons")
+        elif target.name == "VideoCapturerDevice.java" and target.exists():
+            # Mehran's "share the phone's audio with the screen" hooks into WebRtcAudioRecord.initDeviceAudioRecord;
+            # Telegram 13.4.1 removed that capture, so there is nothing left to hook into
+            if "initDeviceAudioRecord" not in target.read_text(encoding="utf-8"):
+                done = True
+                print("mehran-a11y.patch: screen-share phone audio skipped (Telegram removed WebRtcAudioRecord.initDeviceAudioRecord)")
+        elif rp.name == "twidget.rej":
+            # the twidget submodule pointer: a patch cannot move a submodule, patch_twidget_submodule() does it
+            done = True
         elif target.name == "RecordedAudioPlayerView.java" and target.exists():
             # the fork's accessibility code in this view needs a few imports; upstream rearranged the import block
             t = target.read_text(encoding="utf-8")
