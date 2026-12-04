@@ -176,113 +176,6 @@ def _port_mehran_rejects(rejects):
     return left
 
 
-def _drop_hunks_with(part: bytes, needle: bytes) -> bytes:
-    """The diff part without the hunks that mention `needle`. A hunk whose anchor code is gone
-    from upstream can match nowhere real: `patch` with fuzz then squeezes it in at the recorded
-    line, into whatever stands there now. Dropping it here lets the rest of the patch apply and
-    port_header_done_button_a11y() re-implement it for the new upstream shape."""
-    cut = part.find(b"\n@@")
-    if cut == -1:
-        return part
-    head, body = part[:cut + 1], part[cut + 1:]
-    hunks = re.split(rb"(?m)^(?=@@ )", body)
-    kept = [h for h in hunks if not (h.startswith(b"@@") and needle in h)]
-    if len(kept) == len(hunks):
-        return part
-    return head + b"".join(kept)
-
-
-def _fix_patch_for_new_header(patch: Path) -> Path:
-    """Telegram 13.4.3 rebuilt the attach sheet's header: the done item (a field that setEnabled
-    was called on) is gone, replaced by simpleActionBar's done button written from a HeaderSpec
-    (see applyHeaderSpec). The fork's two hunks there had nothing left to match, and `patch -F3`
-    used to squeeze them into the ChatAttachViewDelegate interface (six compile errors). Drop
-    those two hunks when the rebuilt header is what the tree has; port_header_done_button_a11y()
-    re-implements them on the new shape. The same rebuild reworked TransactionCell's amount
-    section, moving the spot the a11y reset line goes to; drop that hunk too and let the port
-    place it by its anchor. An older Telegram still has the old header, so there the patch fits
-    untouched."""
-    chat = Path("telegram/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlert.java")
-    if not chat.exists() or "doneItem.setEnabled(currentAttachLayout" in chat.read_text(encoding="utf-8"):
-        return patch
-    import tempfile
-    data = patch.read_bytes()
-    parts = re.split(rb"(?m)^(?=diff --git )", data)
-    out, changed = [], False
-    for part in parts:
-        m = re.match(rb"diff --git a/(\S+) b/(\S+)", part)
-        if m:
-            rel = m.group(2).decode("utf-8", "replace")
-            if rel.endswith("ui/Components/ChatAttachAlert.java"):
-                part2 = _drop_hunks_with(part, b"getDoneItemAccessibilityText")
-                if part2 is not part:
-                    changed = True
-                    part = part2
-            elif rel.endswith("ui/Wallet/TransactionCell.java"):
-                part2 = _drop_hunks_with(part, b"amountView.setContentDescription(null);")
-                if part2 is not part:
-                    changed = True
-                    part = part2
-        out.append(part)
-    if not changed:
-        return patch
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".patch")
-    tmp.write(b"".join(out))
-    tmp.close()
-    print("mehran-a11y.patch: adapted for the rebuilt attach sheet header (the fork's done hunks are re-done by hand below)")
-    return Path(tmp.name)
-
-
-def _port_header_done_button_a11y() -> None:
-    """Re-implement the dropped done-button hunks on Telegram 13.4.3's rebuilt header, and only
-    there: an older Telegram already has the patch's own versions (the guard strings are present
-    then, so everything here is skipped).
-
-    The fork's behavior was: a layout can name what still blocks the done button
-    (getDoneItemAccessibilityText; the poll says "no question yet", "N options missing" and so
-    on), and the alert wrote that reason onto the done item as its content description next to
-    its label. On the new header the same is done where the button itself is written, in
-    applyHeaderSpec: the owner layout's reason goes onto simpleActionBar's done button after
-    setActive."""
-    chat = Path("telegram/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlert.java")
-    if chat.exists() and "getDoneItemAccessibilityText" not in chat.read_text(encoding="utf-8"):
-        t = chat.read_text(encoding="utf-8")
-        # 1) the base method on AttachAlertLayout, next to hasDoneItem() (the poll overrides it)
-        anchor = ("        public boolean hasDoneItem() {\n"
-                  "            return false;\n"
-                  "        }\n")
-        method = ("\n"
-                  "        /** Why the done button cannot be pressed yet, for a screen reader that cannot see it. */\n"
-                  "        public CharSequence getDoneItemAccessibilityText() {\n"
-                  "            return null;\n"
-                  "        }\n")
-        if t.count(anchor) != 1:
-            raise SystemExit("ERROR: cannot find AttachAlertLayout.hasDoneItem() to add getDoneItemAccessibilityText next to it")
-        t = t.replace(anchor, anchor + method, 1)
-        # 2) the wiring where applyHeaderSpec writes the button: its label + the owner's reason
-        anchor2 = "            simpleActionBar.getDoneButton().setActive(spec.doneEnabled, animated);\n"
-        wiring = ("            // the done button tells a screen reader what is still missing: a red count, an unmarked answer\n"
-                  "            final CharSequence why = owner.getDoneItemAccessibilityText();\n"
-                  "            simpleActionBar.getDoneButton().setContentDescription(TextUtils.isEmpty(why) ? null : TextUtils.concat(spec.doneText != null ? spec.doneText : getString(R.string.Create), \", \", why));\n")
-        if t.count(anchor2) != 1:
-            raise SystemExit("ERROR: cannot find applyHeaderSpec's done button setActive() to add the a11y content description")
-        t = t.replace(anchor2, anchor2 + wiring, 1)
-        chat.write_text(t, encoding="utf-8")
-        print("mehran-a11y.patch: redone by hand for the rebuilt attach sheet header: the done button's a11y text (base method + applyHeaderSpec wiring)")
-    wallet = Path("telegram/TMessagesProj/src/main/java/org/telegram/ui/Wallet/TransactionCell.java")
-    if wallet.exists():
-        t = wallet.read_text(encoding="utf-8")
-        if "amountView.setContentDescription(null);" not in t:
-            needle = "        final boolean itemAmount = onchain != null ? onchain.item != 0 : transaction.nft != null;\n"
-            idx = t.find(needle)
-            if idx == -1:
-                print("mehran-a11y.patch: TransactionCell's amount section moved again; the amount's a11y reset line is skipped this build")
-            else:
-                insert_at = t.find("\n", idx + len(needle)) + 1  # past the blank line under the anchor
-                t = t[:insert_at] + "        amountView.setContentDescription(null);\n" + t[insert_at:]
-                wallet.write_text(t, encoding="utf-8")
-                print("mehran-a11y.patch: redone by hand for the reworked amount section: the amount's a11y reset line")
-
 def apply_mehran_patch() -> None:
     """Apply the bundled accessibility patch of the mehranlatifi83/Telegram fork.
 
@@ -308,7 +201,6 @@ def apply_mehran_patch() -> None:
     if skipped:
         print("mehran-a11y.patch: %d file(s) no longer exist in this Telegram and are skipped: %s"
               % (len(skipped), ", ".join(x.rsplit("/", 1)[-1] for x in skipped)))
-    patch = _fix_patch_for_new_header(patch)
     chk = subprocess.run(["git", "apply", "--check", "-p1", "--whitespace=nowarn", str(patch)],
                          cwd="telegram", capture_output=True, text=True)
     if chk.returncode == 0:
@@ -333,7 +225,6 @@ def apply_mehran_patch() -> None:
                 "ERROR: upstream Telegram changed too much for mehran-a11y.patch (%d rejected hunks: %s). "
                 "Pin the clone to the tested commit 21f7d109 (Telegram 13.2.2) or regenerate the patch." % (len(rejects), ", ".join(rejects[:5])))
         print("mehran-a11y.patch applied with fuzz (patch -F3)")
-    _port_header_done_button_a11y()
     marker.write_text("ok\n")
 
 
@@ -3612,6 +3503,66 @@ def patch_twidget_submodule() -> None:
     if c.returncode != 0:
         raise SystemExit("ERROR: could not get twidget %s from %s: %s" % (want[:9], url, (r.stderr + c.stderr).strip()[-300:]))
     print("twidget: %s -> %s (%s)" % (cur[:9], want[:9], url))
+
+
+def patch_attach_alert_done_a11y() -> None:
+    """The poll's "Create" button says what is missing for a screen reader (Mehran's work), on Telegram 13.4.1+.
+
+    13.4.1 rewrote the attach sheet's header: the done button is made from a header spec now and doneItem is gone.
+    Mehran's two hunks still "apply" with fuzz, but into the wrong methods (a stray block inside needEnterComment()
+    and one next to updateDoneItemEnabled(), outside AttachAlertLayout), and the native build stops. They are taken
+    out, the base method is put in AttachAlertLayout, and the button label is set from the new header code."""
+    p = JAVA / "org/telegram/ui/Components/ChatAttachAlert.java"
+    if not p.exists():
+        return
+    t = p.read_text(encoding="utf-8")
+    orig = t
+    stray1 = ("        // a dimmed button says it is disabled and nothing more. What is missing is written on the\n"
+              "        // screen, in a red count or an unmarked answer, and a screen reader is left to guess\n"
+              "        final CharSequence why = currentAttachLayout == null ? null : currentAttachLayout.getDoneItemAccessibilityText();\n"
+              "        doneItem.setContentDescription(TextUtils.isEmpty(why) ? null : TextUtils.concat(doneItem.getText(), \", \", why));\n")
+    head1 = "        default boolean needEnterComment() {\n"
+    if head1 + stray1 in t:
+        t = t.replace(head1 + stray1, head1, 1)
+    upd = "    public void updateDoneItemEnabled() {\n        invalidateHeaderSpec();\n    }\n"
+    stray2 = ("        /** Why the done button cannot be pressed yet, for a screen reader that cannot see it. */\n"
+              "        public CharSequence getDoneItemAccessibilityText() {\n"
+              "            return null;\n"
+              "        }\n\n")
+    if upd + stray2 in t:
+        t = t.replace(upd + stray2, upd, 1)
+    header_era = "doneItem.setEnabled(" not in t
+    if header_era:
+        base_anchor = "        public boolean isDoneItemEnabled() {\n            return false;\n        }\n"
+        if "public CharSequence getDoneItemAccessibilityText()" not in t and t.count(base_anchor) == 1:
+            t = t.replace(base_anchor,
+                          "        /** Why the done button cannot be pressed yet, for a screen reader that cannot see it. */\n"
+                          "        public CharSequence getDoneItemAccessibilityText() {\n"
+                          "            return null;\n"
+                          "        }\n\n" + base_anchor, 1)
+        if "a11yUpdateDoneDescription" not in t and t.count(upd) == 1:
+            t = t.replace(upd,
+                          "    public void updateDoneItemEnabled() {\n"
+                          "        invalidateHeaderSpec();\n"
+                          "        a11yUpdateDoneDescription();\n"
+                          "    }\n\n"
+                          "    // a11y-fork: a dimmed button says it is disabled and nothing more. What is missing is written on the\n"
+                          "    // screen, in a red count or an unmarked answer, and a screen reader is left to guess\n"
+                          "    private void a11yUpdateDoneDescription() {\n"
+                          "        if (simpleActionBar == null || simpleActionBar.getDoneButton() == null) {\n"
+                          "            return;\n"
+                          "        }\n"
+                          "        final AttachAlertLayout layout = currentAttachLayout;\n"
+                          "        final CharSequence why = layout == null ? null : layout.getDoneItemAccessibilityText();\n"
+                          "        final boolean enabled = layout != null && layout.isDoneItemEnabled();\n"
+                          "        simpleActionBar.getDoneButton().setContentDescription(TextUtils.isEmpty(why) || enabled ? null : TextUtils.concat(getString(R.string.Create), \", \", why));\n"
+                          "    }\n", 1)
+        setact = "            simpleActionBar.getDoneButton().setActive(spec.doneEnabled, animated);\n"
+        if "a11yUpdateDoneDescription();\n        } else {" not in t and t.count(setact) == 1:
+            t = t.replace(setact, setact + "            a11yUpdateDoneDescription();\n", 1)
+    if t != orig:
+        p.write_text(t, encoding="utf-8")
+        print("ChatAttachAlert: poll Create button reason redone for the new header (13.4.1+)")
 
 
 # ---- legacy versions, used only when the fork patch is NOT applied (plain upstream tree) ----
@@ -8327,6 +8278,7 @@ def main() -> int:
     apply_mehran_patch()
     patch_gradle_agp9_compat()
     patch_twidget_submodule()
+    patch_attach_alert_done_a11y()
     MEHRAN = Path("telegram/.a11y-mehran-applied").exists()
     patch_remove_mehran_reaction_actions()
     patch_app_name()
