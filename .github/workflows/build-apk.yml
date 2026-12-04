@@ -38,8 +38,8 @@ on:
         required: true
       telegram_ref:
         type: string
-        description: 'Telegram source version: a commit or branch. Default = the tested 13.4.3 (7403). Type master for the newest (the accessibility patch may not fit it yet)'
-        default: 'ac44f6f261e74c46f0775e87860fd06669e61b09'
+        description: 'Telegram source version: a commit or branch. Default = the tested 13.4.4 (7407). Type master for the newest (the accessibility patch may not fit it yet)'
+        default: '7606ec2c479e52973bb7f6bee76ce30dfa925370'
         required: false
 
 # needed to create the release and upload the APKs to it
