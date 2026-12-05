@@ -8287,6 +8287,13 @@ def patch_remove_mehran_reaction_actions() -> None:
             (re.compile(r"[ \t]*\} else if \(reactionsLayoutInBubble != null && reactionsLayoutInBubble\.performAccessibilityAction\(action\)\) \{\n"
                         r"[ \t]*return true;\n"), "handled"),
         ]),
+        # Telegram 13.4.1+ / Mehran: the actions of a message are offered by their own class now
+        ("org/telegram/ui/Cells/ChatMessageAccessibilityNodeProvider.java", [
+            (re.compile(r"[ \t]*// the reactions come after everything else a message offers:[^\n]*\n(?:[ \t]*//[^\n]*\n)*"
+                        r"[ \t]*if \(cell\.reactionsLayoutInBubble != null\) \{\n"
+                        r"[ \t]*cell\.reactionsLayoutInBubble\.addAccessibilityActions\(info\);\n"
+                        r"[ \t]*\}\n"), "offered"),
+        ]),
         ("org/telegram/ui/Cells/ChatActionCell.java", [
             (re.compile(r"[ \t]*reactionsLayoutInBubble\.addAccessibilityActions\(info\);\n"), "offered"),
             (re.compile(r"[ \t]*if \(reactionsLayoutInBubble\.performAccessibilityAction\(action\)\) \{\n"
@@ -8298,7 +8305,8 @@ def patch_remove_mehran_reaction_actions() -> None:
     for rel, rules in steps:
         f = JAVA / rel
         if not f.exists():
-            print("WARN: %s missing (fork reaction actions)" % rel)
+            if "ChatMessageAccessibilityNodeProvider" not in rel:
+                print("WARN: %s missing (fork reaction actions)" % rel)
             continue
         t = f.read_text(encoding="utf-8")
         for rx, what in rules:
