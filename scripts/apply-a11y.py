@@ -3614,6 +3614,68 @@ def patch_twidget_submodule() -> None:
     print("twidget: %s -> %s (%s)" % (cur[:9], want[:9], url))
 
 
+def patch_pinned_bar_long_press() -> None:
+    """A screen reader's long press on a message that is drawn under the pinned message bar opens the bar's list.
+
+    TalkBack's double tap and hold is a touch at the middle of the focused message. A message next to the pinned
+    bar (reached by swiping back past it) can have its middle under the bar, and the touch lands on the bar, which
+    opens the pinned messages (it works from the Actions menu, which does not touch the screen). With a screen
+    reader on, such a long press now goes to the message under the finger; the pinned list has its own button
+    (Pinned messages list). Without a message under the finger the bar behaves as before."""
+    p = JAVA / "org/telegram/ui/ChatActivity.java"
+    if not p.exists():
+        return
+    t = p.read_text(encoding="utf-8")
+    marker = "a11y-fork: long press under the pinned bar"
+    if marker in t:
+        print("pinned bar long press already patched")
+        return
+    a = "            float lastY;\n            float startY;\n"
+    b = "                    startY = lastY;\n                    openPinnedMessagesList(true);\n                    return true;\n"
+    c = "            public boolean onTouchEvent(MotionEvent event) {\n                lastY = event.getY();\n"
+    d = "    private void createPinnedMessageView() {\n"
+    if t.count(a) != 1 or t.count(b) != 1 or t.count(c) != 1 or t.count(d) != 1:
+        print("WARN: pinned bar anchors not found (%d %d %d %d)" % (t.count(a), t.count(b), t.count(c), t.count(d)))
+        return
+    t = t.replace(a, "            float lastX;\n" + a, 1)
+    t = t.replace(b, ("                    // " + marker + "\n"
+                      "                    final int[] a11yLoc = new int[2];\n"
+                      "                    getLocationOnScreen(a11yLoc);\n"
+                      "                    if (a11yLongPressMessageUnder(a11yLoc[0] + lastX, a11yLoc[1] + lastY)) {\n"
+                      "                        return true;\n"
+                      "                    }\n") + b, 1)
+    t = t.replace(c, c + "                lastX = event.getX();\n", 1)
+    method = (
+        "    // " + marker + "\n"
+        "    private boolean a11yLongPressMessageUnder(float screenX, float screenY) {\n"
+        "        final android.view.accessibility.AccessibilityManager am = (android.view.accessibility.AccessibilityManager)\n"
+        "                ApplicationLoader.applicationContext.getSystemService(Context.ACCESSIBILITY_SERVICE);\n"
+        "        if (am == null || !am.isTouchExplorationEnabled() || chatListView == null) {\n"
+        "            return false;\n"
+        "        }\n"
+        "        final int[] loc = new int[2];\n"
+        "        for (int i = 0; i < chatListView.getChildCount(); i++) {\n"
+        "            final View child = chatListView.getChildAt(i);\n"
+        "            if (!(child instanceof ChatMessageCell)) {\n"
+        "                continue;\n"
+        "            }\n"
+        "            final ChatMessageCell cell = (ChatMessageCell) child;\n"
+        "            cell.getLocationOnScreen(loc);\n"
+        "            if (screenX >= loc[0] && screenX < loc[0] + cell.getWidth() && screenY >= loc[1] && screenY < loc[1] + cell.getHeight()) {\n"
+        "                final ChatMessageCell.ChatMessageCellDelegate delegate = cell.getDelegate();\n"
+        "                if (delegate != null) {\n"
+        "                    delegate.didLongPress(cell, screenX - loc[0], screenY - loc[1]);\n"
+        "                    return true;\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "        return false;\n"
+        "    }\n\n")
+    t = t.replace(d, method + d, 1)
+    p.write_text(t, encoding="utf-8")
+    print("pinned bar: a screen reader's long press goes to the message under it OK")
+
+
 # ---- legacy versions, used only when the fork patch is NOT applied (plain upstream tree) ----
 def patch_dialogcell_preview_muted_status_legacy() -> None:
     """
@@ -8347,6 +8409,7 @@ def main() -> int:
     patch_forward_no_quote_lifecycle()
     # Shared end-anchor order: Bot Buttons -> Reactions -> Select (Select last).
     patch_longpress_message_menu()
+    patch_pinned_bar_long_press()
     patch_photo_longpress_message_options()
     patch_reactions_as_menu()
     patch_voice_bitrate()
