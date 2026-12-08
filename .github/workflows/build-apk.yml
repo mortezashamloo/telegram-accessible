@@ -287,13 +287,30 @@ jobs:
           fi
           echo "Using $A11Y ($(wc -c < "$A11Y") bytes)"
 
+          # Apply optional standalone patches strictly: never hide a failed patch.
           shopt -s nullglob
-          for f in patches-repo/patches/*.patch; do
-            echo "Applying $f"
-            git -C telegram apply --whitespace=nowarn "$PWD/$f" || git -C telegram apply -3 "$PWD/$f" || true
-          done
+          PATCH_FILES=(patches-repo/patches/*.patch)
+          if [ "\${#PATCH_FILES[@]}" -eq 0 ]; then
+            echo "No standalone patches found in patches-repo/patches/; continuing with the bundled accessibility script."
+          else
+            for f in "\${PATCH_FILES[@]}"; do
+              echo "::group::Applying $f"
+              if git -C telegram apply --check --whitespace=nowarn "$PWD/$f"; then
+                git -C telegram apply --whitespace=nowarn "$PWD/$f"
+              elif git -C telegram apply --check -3 "$PWD/$f"; then
+                git -C telegram apply -3 "$PWD/$f"
+              else
+                echo "::error::Patch cannot be applied cleanly or with three-way fallback: $f"
+                exit 1
+              fi
+              echo "::endgroup::"
+            done
+          fi
 
-          python3 patches-repo/scripts/apply-a11y.py
+          echo "::group::Run accessibility patch script"
+          python3 -m py_compile "$A11Y"
+          python3 "$A11Y" 2>&1 | tee "$RUNNER_TEMP/a11y-patch.log"
+          echo "::endgroup::"
           # slim-arm64.py is not run here: the CPU type of each build is chosen by the matrix below
 
       - name: Unique package id + private signing (Play Protect)
