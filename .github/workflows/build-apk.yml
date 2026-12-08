@@ -290,10 +290,10 @@ jobs:
           # Apply optional standalone patches strictly: never hide a failed patch.
           shopt -s nullglob
           PATCH_FILES=(patches-repo/patches/*.patch)
-          if [ "\${#PATCH_FILES[@]}" -eq 0 ]; then
+          if [ "${#PATCH_FILES[@]}" -eq 0 ]; then
             echo "No standalone patches found in patches-repo/patches/; continuing with the bundled accessibility script."
           else
-            for f in "\${PATCH_FILES[@]}"; do
+            for f in "${PATCH_FILES[@]}"; do
               echo "::group::Applying $f"
               if git -C telegram apply --check --whitespace=nowarn "$PWD/$f"; then
                 git -C telegram apply --whitespace=nowarn "$PWD/$f"
