@@ -274,7 +274,7 @@ jobs:
 
       - name: Apply a11y patches
         run: |
-          set -e
+          set -euo pipefail
           A11Y="patches-repo/scripts/apply-a11y.py"
           if [ ! -f "$A11Y" ]; then
             echo "ERROR: $A11Y not found in repo"
