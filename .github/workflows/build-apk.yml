@@ -313,6 +313,37 @@ jobs:
           echo "::endgroup::"
           # slim-arm64.py is not run here: the CPU type of each build is chosen by the matrix below
 
+      # Mehran's accessibility patch updates the twidget Rust crate (TMessagesProj/jni/twidget/rust),
+      # but the tree still carries Telegram's prebuilt libtwidget_rust.a + header (jni/prebuild/).
+      # CMake refuses a stale prebuild ("stale Rust prebuild: rebuild it with
+      # prebuild/build_twidget_rust.sh"), so the Rust static library is rebuilt here for the ABIs
+      # this job links — the same way the fork's own CI does it since 10 Dec 2026.
+      - name: Rebuild the twidget Rust engine when the patch updated it
+        run: |
+          set -euo pipefail
+          dir=telegram/TMessagesProj/jni
+          header="$dir/twidget/rust/include/twidget_rust.h"
+          built="$dir/prebuild/include/twidget_rust/twidget_rust.h"
+          if [ ! -f "$header" ]; then
+            echo "No twidget Rust crate in this Telegram; nothing to rebuild"
+            exit 0
+          fi
+          if [ -f "$built" ] && cmp -s "$header" "$built"; then
+            echo "twidget Rust prebuild matches the sources; nothing to rebuild"
+            exit 0
+          fi
+          if [ -z "${{ matrix.abi }}" ]; then
+            ABIS="arm64-v8a armeabi-v7a x86 x86_64"   # universal APK: every ABI it carries
+          else
+            ABIS="${{ matrix.abi }}"
+          fi
+          echo "twidget Rust prebuild is stale -> rebuilding for: $ABIS"
+          (
+            cd "$dir/twidget/rust"
+            rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+          )
+          ABIS="$ABIS" ANDROID_SDK_ROOT="$ANDROID_HOME" ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash "$dir/prebuild/build_twidget_rust.sh"
+
       - name: Unique package id + private signing (Play Protect)
         env:
           A11Y_KEYSTORE_BASE64: ${{ secrets.A11Y_KEYSTORE_BASE64 }}
