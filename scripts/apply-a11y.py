@@ -3676,6 +3676,220 @@ def patch_pinned_bar_long_press() -> None:
     print("pinned bar: a screen reader's long press goes to the message under it OK")
 
 
+def patch_reply_voice_archive() -> None:
+    """Three requests: the replied message is read in full (not the one line the bubble draws), two switches that stop
+    voice messages from downloading / playing by themselves, and a switch that makes the Archived chats row read its
+    newest message. All switches are Off by default, so nothing changes until the user turns one on."""
+    cfgp = JAVA / "org/telegram/messenger/A11yConfig.java"
+    if not cfgp.exists():
+        print("WARN: A11yConfig.java missing (reply/voice/archive)")
+        return
+
+    def edit(rel, marker, pairs, what):
+        p = JAVA / rel
+        if not p.exists():
+            print("WARN: %s missing (%s)" % (rel, what))
+            return False
+        t = p.read_text(encoding="utf-8")
+        if marker in t:
+            return True
+        for old, new in pairs:
+            if t.count(old) != 1:
+                print("WARN: anchor found %d times in %s (%s)" % (t.count(old), rel, what))
+                return False
+            t = t.replace(old, new, 1)
+        p.write_text(t, encoding="utf-8")
+        print("%s OK" % what)
+        return True
+
+    # 1. the replied message, up to 300 characters like the chat list preview
+    old = ("                if (cell.replyTextLayout != null) {\n"
+           "                    sb.append(cell.replyTextLayout.getText());\n"
+           "                }\n")
+    new = ("                final CharSequence a11yReplied = a11yRepliedText(); // a11y-fork: replied message in full\n"
+           "                if (a11yReplied != null) {\n"
+           "                    sb.append(a11yReplied);\n"
+           "                } else if (cell.replyTextLayout != null) {\n"
+           "                    sb.append(cell.replyTextLayout.getText());\n"
+           "                }\n")
+    provider = "org/telegram/ui/Cells/ChatMessageAccessibilityNodeProvider.java"
+    pp = JAVA / provider
+    if pp.exists():
+        src = pp.read_text(encoding="utf-8")
+        method = (
+            "    // a11y-fork: the bubble has room for one line of the replied message; read the message itself\n"
+            "    private CharSequence a11yRepliedText() {\n"
+            "        final org.telegram.messenger.MessageObject m = cell.currentMessageObject;\n"
+            "        if (m == null || m.messageOwner == null) {\n"
+            "            return null;\n"
+            "        }\n"
+            "        CharSequence text = null;\n"
+            "        if (m.messageOwner.reply_to != null && m.messageOwner.reply_to.quote && m.messageOwner.reply_to.quote_text != null) {\n"
+            "            text = m.messageOwner.reply_to.quote_text;\n"
+            "        } else if (m.replyMessageObject != null) {\n"
+            "            if (m.replyMessageObject.caption != null && m.replyMessageObject.caption.length() > 0) {\n"
+            "                text = m.replyMessageObject.caption;\n"
+            "            } else if (m.replyMessageObject.type == org.telegram.messenger.MessageObject.TYPE_TEXT) {\n"
+            "                text = m.replyMessageObject.messageText;\n"
+            "            }\n"
+            "        }\n"
+            "        if (text == null || text.length() == 0) {\n"
+            "            return null;\n"
+            "        }\n"
+            "        if (text.length() > 300) {\n"
+            "            text = text.subSequence(0, 300);\n"
+            "        }\n"
+            "        return text.toString().replace('\\n', ' ');\n"
+            "    }\n\n")
+        m = re.search(r"(?m)^    (?:@Override\n    )?public AccessibilityNodeInfo createAccessibilityNodeInfo\(", src)
+        if "a11yRepliedText" not in src:
+            if m is None or src.count(old) != 1:
+                print("WARN: reply anchors not found (method=%s, reply=%d)" % (m is not None, src.count(old)))
+            else:
+                src = src[:m.start()] + method + src[m.start():]
+                src = src.replace(old, new, 1)
+                pp.write_text(src, encoding="utf-8")
+                print("Replied message read in full OK")
+    else:
+        print("WARN: ChatMessageAccessibilityNodeProvider missing (replied message)")
+
+    # 2. voice messages
+    edit("org/telegram/messenger/A11yConfig.java", "a11y-fork: no voice auto-download gate", [(
+        "    public static boolean blockAutoDownload(int type, long size) {\n",
+        "    public static boolean blockAutoDownload(int type, long size) {\n"
+        "        // a11y-fork: no voice auto-download gate\n"
+        "        if (type == DownloadController.AUTODOWNLOAD_TYPE_AUDIO && getNoVoiceAutoDownload()) {\n"
+        "            return true;\n"
+        "        }\n")], "Voice auto-download switch gate")
+    edit("org/telegram/messenger/MediaController.java", "a11y-fork: no voice autoplay", [
+        ("                if (voiceMessagesPlaylist != null && index < voiceMessagesPlaylist.size()) {\n",
+         "                // a11y-fork: no voice autoplay\n"
+         "                if (lastFile.isVoice() && A11yConfig.getNoVoiceAutoPlay()) {\n"
+         "                    voiceMessagesPlaylist = null;\n"
+         "                    voiceMessagesPlaylistMap = null;\n"
+         "                }\n"
+         "                if (voiceMessagesPlaylist != null && index < voiceMessagesPlaylist.size()) {\n"),
+        ("        MessageObject nextAudio = voiceMessagesPlaylist.get(1);\n",
+         "        MessageObject nextAudio = voiceMessagesPlaylist.get(1);\n"
+         "        if (nextAudio.isVoice() && A11yConfig.getNoVoiceAutoDownload()) {\n"
+         "            return;\n"
+         "        }\n"),
+    ], "Voice autoplay switch")
+
+    # 3. the Archived chats row
+    edit("org/telegram/ui/Cells/DialogCell.java", "a11yAppendArchivePreview", [
+        ("        if (message == null || currentDialogFolderId != 0) {\n            return sb;\n        }\n",
+         "        if (currentDialogFolderId != 0 && message != null && org.telegram.messenger.A11yConfig.getArchivePreview()) {\n"
+         "            a11yAppendArchivePreview(sb);\n"
+         "        }\n"
+         "        if (message == null || currentDialogFolderId != 0) {\n            return sb;\n        }\n"),
+        ("    private CharSequence buildAccessibilityTextBody() {\n",
+         "    // a11y-fork: the Archived chats row reads its newest message the way a chat row reads its own\n"
+         "    private void a11yAppendArchivePreview(StringBuilder sb) {\n"
+         "        final long did = message.getDialogId();\n"
+         "        final MessagesController controller = MessagesController.getInstance(currentAccount);\n"
+         "        if (DialogObject.isEncryptedDialog(did)) {\n"
+         "            sb.append(getString(R.string.AccDescrSecretChat)).append(\". \");\n"
+         "            return;\n"
+         "        }\n"
+         "        if (did > 0) {\n"
+         "            final TLRPC.User u = controller.getUser(did);\n"
+         "            if (u != null) {\n"
+         "                sb.append(u.self ? getString(R.string.SavedMessages) : ContactsController.formatName(u.first_name, u.last_name)).append(\". \");\n"
+         "            }\n"
+         "        } else {\n"
+         "            final TLRPC.Chat c = controller.getChat(-did);\n"
+         "            if (c != null) {\n"
+         "                sb.append(c.title).append(\". \");\n"
+         "            }\n"
+         "            if (!message.isOut() && message.isFromUser() && message.messageOwner.action == null) {\n"
+         "                final TLRPC.User from = controller.getUser(message.messageOwner.from_id.user_id);\n"
+         "                if (from != null) {\n"
+         "                    sb.append(ContactsController.formatName(from.first_name, from.last_name)).append(\". \");\n"
+         "                }\n"
+         "            }\n"
+         "        }\n"
+         "        final StringBuilder text = new StringBuilder();\n"
+         "        if (message.messageText != null) {\n"
+         "            text.append(message.messageText);\n"
+         "        }\n"
+         "        if (!message.isMediaEmpty() && message.caption != null && message.caption.length() > 0) {\n"
+         "            if (text.length() > 0) {\n"
+         "                text.append(\". \");\n"
+         "            }\n"
+         "            text.append(message.caption);\n"
+         "        }\n"
+         "        if (text.length() > 300) {\n"
+         "            text.setLength(300);\n"
+         "        }\n"
+         "        if (text.length() > 0) {\n"
+         "            sb.append(text).append(\". \");\n"
+         "        }\n"
+         "        final String date = LocaleController.formatDateAudio(message.messageOwner.date, true);\n"
+         "        sb.append(message.isOut()\n"
+         "                ? LocaleController.formatString(\"AccDescrSentDate\", R.string.AccDescrSentDate, date)\n"
+         "                : LocaleController.formatString(\"AccDescrReceivedDate\", R.string.AccDescrReceivedDate, date));\n"
+         "        sb.append(\". \");\n"
+         "    }\n\n"
+         "    private CharSequence buildAccessibilityTextBody() {\n"),
+    ], "Archive row preview")
+
+    # strings
+    rows = [
+        ("A11yNoVoiceDownloadLabel", "Don't auto-download voice messages: %s", "پیام‌های صوتی خودکار دانلود نشوند: %s", "عدم تنزيل الرسائل الصوتية تلقائيًا: %s"),
+        ("A11yNoVoiceAutoplayLabel", "Don't auto-play the next voice message: %s", "پیام صوتی بعدی خودکار پخش نشود: %s", "عدم تشغيل الرسالة الصوتية التالية تلقائيًا: %s"),
+        ("A11yArchivePreviewLabel", "Read the last message on the Archived chats row: %s", "خواندن آخرین پیام روی ردیف چت‌های بایگانی‌شده: %s", "قراءة آخر رسالة على صف المحادثات المؤرشفة: %s"),
+    ]
+    for name, en, fa, ar in rows:
+        for folder, value in (("values", en), ("values-fa", fa), ("values-ar", ar)):
+            _set_string(RES / folder / "strings.xml", name, value.replace("'", "\\'"))
+
+    # settings switches
+    t = cfgp.read_text(encoding="utf-8")
+    if "a11y-fork: reply voice archive settings" in t:
+        return
+    bm = re.search(r"private static java\.util\.ArrayList<String> buildSettingsItems\(\) \{\n(.*?)\n        return items;\n    \}\n", t, re.S)
+    switch_end = ("                default:\n"
+                  "                    return;\n"
+                  "            }\n"
+                  "            refresh.run();\n")
+    anchor = "    private static void showVoiceQualityPicker(final Activity activity, final Runnable onChanged) {\n"
+    if not bm or t.count(switch_end) != 1 or t.count(anchor) != 1:
+        print("WARN: A11yConfig settings anchors not found (reply/voice/archive)")
+        return
+    first = bm.group(1).count("items.add(")
+    settings = [("A11yNoVoiceDownloadLabel", "NoVoiceAutoDownload", "a11y_no_voice_autodownload"),
+                ("A11yNoVoiceAutoplayLabel", "NoVoiceAutoPlay", "a11y_no_voice_autoplay"),
+                ("A11yArchivePreviewLabel", "ArchivePreview", "a11y_archive_preview")]
+    add_rows = "".join("\n        items.add(LocaleController.formatString(R.string.%s, onOff(get%s())));" % (s, n)
+                       for s, n, _ in settings)
+    t = t[:bm.end(1)] + add_rows + t[bm.end(1):]
+    cases = "".join("                case %d:\n"
+                    "                    set%s(!get%s());\n"
+                    "                    message = LocaleController.formatString(R.string.%s, onOff(get%s()));\n"
+                    "                    break;\n" % (first + i, n, n, s, n)
+                    for i, (s, n, _) in enumerate(settings))
+    t = t.replace(switch_end, cases + switch_end, 1)
+    code = "    // a11y-fork: reply voice archive settings (all Off by default)\n"
+    for _, n, key in settings:
+        code += ("    public static boolean get%s() {\n"
+                 "        try {\n"
+                 "            return MessagesController.getGlobalMainSettings().getBoolean(\"%s\", false);\n"
+                 "        } catch (Throwable ignore) {\n"
+                 "            return false;\n"
+                 "        }\n"
+                 "    }\n\n"
+                 "    public static void set%s(boolean value) {\n"
+                 "        try {\n"
+                 "            MessagesController.getGlobalMainSettings().edit().putBoolean(\"%s\", value).apply();\n"
+                 "        } catch (Throwable ignore) {\n"
+                 "        }\n"
+                 "    }\n\n") % (n, key, n, key)
+    t = t.replace(anchor, code + anchor, 1)
+    cfgp.write_text(t, encoding="utf-8")
+    print("Voice and archive switches in Accessible settings (default Off) OK")
+
+
 # ---- legacy versions, used only when the fork patch is NOT applied (plain upstream tree) ----
 def patch_dialogcell_preview_muted_status_legacy() -> None:
     """
@@ -8482,6 +8696,7 @@ def main() -> int:
     patch_round3_download_beep()
     patch_beep_output()
     patch_forward_choice_setting()
+    patch_reply_voice_archive()
     patch_download_cancel_announce()
     patch_private_seen_loading_text()
     patch_round3_category_folders()
