@@ -3890,6 +3890,115 @@ def patch_reply_voice_archive() -> None:
     print("Voice and archive switches in Accessible settings (default Off) OK")
 
 
+def patch_bot_status_autodownload_sponsor() -> None:
+    """Three fixes reported by users.
+
+    * The status preview read "last seen a long time ago" on bot rows: bots have no last seen.
+    * The auto-download choice only ever held back files under 512 KB, so anything bigger still downloaded.
+      Two more choices stop every size (with or without voice messages); the old three keep their behaviour and
+      now say the size limit. The default does not change.
+    * "Hide sponsor channel" only asked the server to hide it when the list was resumed, often before the sponsor
+      had even arrived. The chat list now never pins it while the switch is on."""
+    def edit(rel, marker, pairs, what):
+        p = JAVA / rel
+        if not p.exists():
+            print("WARN: %s missing (%s)" % (rel, what))
+            return
+        t = p.read_text(encoding="utf-8")
+        if marker in t:
+            return
+        for old, new, count in pairs:
+            if t.count(old) != count:
+                print("WARN: anchor found %d times, expected %d, in %s (%s)" % (t.count(old), count, rel, what))
+                return
+            t = t.replace(old, new)
+        p.write_text(t, encoding="utf-8")
+        print("%s OK" % what)
+
+    edit("org/telegram/ui/Cells/DialogCell.java", "a11y-fork: no last seen for bots", [(
+        "        if (user != null && org.telegram.messenger.A11yConfig.getShowStatusInPreview()) {\n",
+        "        // a11y-fork: no last seen for bots, service accounts or Saved Messages\n"
+        "        if (user != null && !user.bot && !user.self && !MessagesController.isSupportUser(user)\n"
+        "                && org.telegram.messenger.A11yConfig.getShowStatusInPreview()) {\n", 1)],
+        "Status preview skips bots")
+
+    edit("org/telegram/messenger/A11yConfig.java", "SMALL_FILES_NOTHING", [
+        ("    public static final int SMALL_FILES_OFF = 2;\n",
+         "    public static final int SMALL_FILES_OFF = 2;\n"
+         "    public static final int SMALL_FILES_NOTHING_BUT_VOICE = 3; // every size\n"
+         "    public static final int SMALL_FILES_NOTHING = 4; // every size, voice too\n\n"
+         "    public static boolean blocksAllAutoDownload() {\n"
+         "        return getSmallFilesAutoDownloadMode() >= SMALL_FILES_NOTHING_BUT_VOICE;\n"
+         "    }\n", 1),
+        ("mode > SMALL_FILES_OFF ? SMALL_FILES_VOICE_ONLY : mode;",
+         "mode > SMALL_FILES_NOTHING ? SMALL_FILES_VOICE_ONLY : mode;", 1),
+        ("mode > SMALL_FILES_OFF) mode = SMALL_FILES_VOICE_ONLY;",
+         "mode > SMALL_FILES_NOTHING) mode = SMALL_FILES_VOICE_ONLY;", 1),
+        ("            case SMALL_FILES_OFF:\n                return LocaleController.getString(R.string.A11ySmallFilesOff);\n",
+         "            case SMALL_FILES_OFF:\n                return LocaleController.getString(R.string.A11ySmallFilesOff);\n"
+         "            case SMALL_FILES_NOTHING_BUT_VOICE:\n                return LocaleController.getString(R.string.A11yAutoDownloadOnlyVoice);\n"
+         "            case SMALL_FILES_NOTHING:\n                return LocaleController.getString(R.string.A11yAutoDownloadNothing);\n", 1),
+        ("            int mode = getSmallFilesAutoDownloadMode();\n            if (mode == SMALL_FILES_AUTO) {\n",
+         "            int mode = getSmallFilesAutoDownloadMode();\n"
+         "            if (mode == SMALL_FILES_NOTHING_BUT_VOICE) {\n"
+         "                return type != DownloadController.AUTODOWNLOAD_TYPE_AUDIO;\n"
+         "            }\n"
+         "            if (mode == SMALL_FILES_NOTHING) {\n"
+         "                return true;\n"
+         "            }\n"
+         "            if (mode == SMALL_FILES_AUTO) {\n", 1),
+        ("                LocaleController.getString(R.string.A11ySmallFilesOff)\n",
+         "                LocaleController.getString(R.string.A11ySmallFilesOff),\n"
+         "                LocaleController.getString(R.string.A11yAutoDownloadOnlyVoice),\n"
+         "                LocaleController.getString(R.string.A11yAutoDownloadNothing)\n", 1),
+    ], "Auto-download: choices for every size")
+
+    # video preloading and next-track loading do not go through blockAutoDownload
+    edit("org/telegram/messenger/DownloadController.java", "blocksAllAutoDownload", [
+        ("if (isVideo && preset.preloadVideo && size > maxSize",
+         "if (isVideo && preset.preloadVideo && !A11yConfig.blocksAllAutoDownload() && size > maxSize", 4),
+        ("    protected boolean canDownloadNextTrack() {\n",
+         "    protected boolean canDownloadNextTrack() {\n"
+         "        if (A11yConfig.blocksAllAutoDownload()) {\n"
+         "            return false;\n"
+         "        }\n", 1),
+    ], "Auto-download: no preloading when everything is off")
+
+    edit("org/telegram/messenger/MessagesController.java", "a11y-fork: hidden sponsor", [(
+        "        if (promoDialog != null && isLeftPromoChannel) {\n            allDialogs.add(0, promoDialog);\n",
+        "        // a11y-fork: hidden sponsor is not pinned on the chat list\n"
+        "        if (promoDialog != null && isLeftPromoChannel && !A11yConfig.getHideSponsorChannel()) {\n"
+        "            allDialogs.add(0, promoDialog);\n", 1)],
+        "Hidden sponsor channel stays off the chat list")
+
+    edit("org/telegram/messenger/A11yConfig.java", "a11y-fork: redraw the list for the sponsor switch", [(
+        "            MessagesController.getGlobalMainSettings().edit().putBoolean(PREF_HIDE_SPONSOR, value).apply();\n",
+        "            MessagesController.getGlobalMainSettings().edit().putBoolean(PREF_HIDE_SPONSOR, value).apply();\n"
+        "            // a11y-fork: redraw the list for the sponsor switch\n"
+        "            final int account = UserConfig.selectedAccount;\n"
+        "            AndroidUtilities.runOnUIThread(() -> {\n"
+        "                MessagesController.getInstance(account).sortDialogs(null);\n"
+        "                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.dialogsNeedReload, true);\n"
+        "            });\n", 1)],
+        "Sponsor switch applies at once")
+
+    for name, en, fa, ar in [
+        ("A11ySmallFilesVoiceOnly", "No small files (under 512 KB), except voice messages",
+         "فایل‌های کوچک (زیر ۵۱۲ کیلوبایت) خودکار دانلود نشوند، به‌جز پیام صوتی",
+         "عدم تنزيل الملفات الصغيرة (أقل من 512 ك.ب) باستثناء الرسائل الصوتية"),
+        ("A11ySmallFilesOff", "No small files (under 512 KB), and no voice messages",
+         "فایل‌های کوچک (زیر ۵۱۲ کیلوبایت) و پیام صوتی خودکار دانلود نشوند",
+         "عدم تنزيل الملفات الصغيرة (أقل من 512 ك.ب) ولا الرسائل الصوتية"),
+        ("A11yAutoDownloadOnlyVoice", "Download nothing automatically, except voice messages",
+         "هیچ چیز خودکار دانلود نشود، به‌جز پیام صوتی",
+         "عدم تنزيل أي شيء تلقائيًا باستثناء الرسائل الصوتية"),
+        ("A11yAutoDownloadNothing", "Download nothing automatically",
+         "هیچ چیز خودکار دانلود نشود", "عدم تنزيل أي شيء تلقائيًا"),
+    ]:
+        for folder, value in (("values", en), ("values-fa", fa), ("values-ar", ar)):
+            _set_string(RES / folder / "strings.xml", name, value)
+
+
 # ---- legacy versions, used only when the fork patch is NOT applied (plain upstream tree) ----
 def patch_dialogcell_preview_muted_status_legacy() -> None:
     """
@@ -8697,6 +8806,7 @@ def main() -> int:
     patch_beep_output()
     patch_forward_choice_setting()
     patch_reply_voice_archive()
+    patch_bot_status_autodownload_sponsor()
     patch_download_cancel_announce()
     patch_private_seen_loading_text()
     patch_round3_category_folders()
