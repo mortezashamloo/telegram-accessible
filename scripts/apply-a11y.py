@@ -2482,9 +2482,9 @@ def patch_dialogcell_time_last() -> None:
         "            if (lastMessageDate == 0) {\n"
         "                a11yLastDate = message.messageOwner.date;\n"
         "            }\n"
-        "            String a11yPreviewDate = (isTopic && org.telegram.messenger.A11yConfig.getSolarCalendar())\n"
+        "            String a11yPreviewDate = (org.telegram.messenger.A11yConfig.getSolarCalendar())\n"
         "                    ? org.telegram.messenger.A11yConfig.formatSolarDateAudio(a11yLastDate)\n"
-        "                    : LocaleController.formatDateAudio(a11yLastDate, true); // a11y-fork: topic rows follow the Solar calendar setting\n"
+        "                    : LocaleController.formatDateAudio(a11yLastDate, true); // a11y-fork: chat rows follow the Solar calendar setting\n"
         "            if (message.isOut()) {\n"
         "                sb.append(LocaleController.formatString(\"AccDescrSentDate\", R.string.AccDescrSentDate, a11yPreviewDate));\n"
         "            } else {\n"
@@ -3674,6 +3674,426 @@ def patch_pinned_bar_long_press() -> None:
     t = t.replace(d, method + d, 1)
     p.write_text(t, encoding="utf-8")
     print("pinned bar: a screen reader's long press goes to the message under it OK")
+
+
+def patch_reply_voice_archive() -> None:
+    """Three requests: the replied message is read in full (not the one line the bubble draws), two switches that stop
+    voice messages from downloading / playing by themselves, and a switch that makes the Archived chats row read its
+    newest message. All switches are Off by default, so nothing changes until the user turns one on."""
+    cfgp = JAVA / "org/telegram/messenger/A11yConfig.java"
+    if not cfgp.exists():
+        print("WARN: A11yConfig.java missing (reply/voice/archive)")
+        return
+
+    def edit(rel, marker, pairs, what):
+        p = JAVA / rel
+        if not p.exists():
+            print("WARN: %s missing (%s)" % (rel, what))
+            return False
+        t = p.read_text(encoding="utf-8")
+        if marker in t:
+            return True
+        for old, new in pairs:
+            if t.count(old) != 1:
+                print("WARN: anchor found %d times in %s (%s)" % (t.count(old), rel, what))
+                return False
+            t = t.replace(old, new, 1)
+        p.write_text(t, encoding="utf-8")
+        print("%s OK" % what)
+        return True
+
+    # 1. the replied message, up to 300 characters like the chat list preview
+    old = ("                if (cell.replyTextLayout != null) {\n"
+           "                    sb.append(cell.replyTextLayout.getText());\n"
+           "                }\n")
+    new = ("                final CharSequence a11yReplied = a11yRepliedText(); // a11y-fork: replied message in full\n"
+           "                if (a11yReplied != null) {\n"
+           "                    sb.append(a11yReplied);\n"
+           "                } else if (cell.replyTextLayout != null) {\n"
+           "                    sb.append(cell.replyTextLayout.getText());\n"
+           "                }\n")
+    provider = "org/telegram/ui/Cells/ChatMessageAccessibilityNodeProvider.java"
+    pp = JAVA / provider
+    if pp.exists():
+        src = pp.read_text(encoding="utf-8")
+        method = (
+            "    // a11y-fork: the bubble has room for one line of the replied message; read the message itself\n"
+            "    private CharSequence a11yRepliedText() {\n"
+            "        final org.telegram.messenger.MessageObject m = cell.currentMessageObject;\n"
+            "        if (m == null || m.messageOwner == null) {\n"
+            "            return null;\n"
+            "        }\n"
+            "        CharSequence text = null;\n"
+            "        if (m.messageOwner.reply_to != null && m.messageOwner.reply_to.quote && m.messageOwner.reply_to.quote_text != null) {\n"
+            "            text = m.messageOwner.reply_to.quote_text;\n"
+            "        } else if (m.replyMessageObject != null) {\n"
+            "            if (m.replyMessageObject.caption != null && m.replyMessageObject.caption.length() > 0) {\n"
+            "                text = m.replyMessageObject.caption;\n"
+            "            } else if (m.replyMessageObject.type == org.telegram.messenger.MessageObject.TYPE_TEXT) {\n"
+            "                text = m.replyMessageObject.messageText;\n"
+            "            }\n"
+            "        }\n"
+            "        if (text == null || text.length() == 0) {\n"
+            "            return null;\n"
+            "        }\n"
+            "        if (text.length() > 300) {\n"
+            "            text = text.subSequence(0, 300);\n"
+            "        }\n"
+            "        return text.toString().replace('\\n', ' ');\n"
+            "    }\n\n")
+        m = re.search(r"(?m)^    (?:@Override\n    )?public AccessibilityNodeInfo createAccessibilityNodeInfo\(", src)
+        if "a11yRepliedText" not in src:
+            if m is None or src.count(old) != 1:
+                print("WARN: reply anchors not found (method=%s, reply=%d)" % (m is not None, src.count(old)))
+            else:
+                src = src[:m.start()] + method + src[m.start():]
+                src = src.replace(old, new, 1)
+                pp.write_text(src, encoding="utf-8")
+                print("Replied message read in full OK")
+    else:
+        print("WARN: ChatMessageAccessibilityNodeProvider missing (replied message)")
+
+    # 2. voice messages
+    edit("org/telegram/messenger/A11yConfig.java", "a11y-fork: no voice auto-download gate", [(
+        "    public static boolean blockAutoDownload(int type, long size) {\n",
+        "    public static boolean blockAutoDownload(int type, long size) {\n"
+        "        // a11y-fork: no voice auto-download gate\n"
+        "        if (type == DownloadController.AUTODOWNLOAD_TYPE_AUDIO && getNoVoiceAutoDownload()) {\n"
+        "            return true;\n"
+        "        }\n")], "Voice auto-download switch gate")
+    edit("org/telegram/messenger/MediaController.java", "a11y-fork: no voice autoplay", [
+        ("                if (voiceMessagesPlaylist != null && index < voiceMessagesPlaylist.size()) {\n",
+         "                // a11y-fork: no voice autoplay\n"
+         "                if (lastFile.isVoice() && A11yConfig.getNoVoiceAutoPlay()) {\n"
+         "                    voiceMessagesPlaylist = null;\n"
+         "                    voiceMessagesPlaylistMap = null;\n"
+         "                }\n"
+         "                if (voiceMessagesPlaylist != null && index < voiceMessagesPlaylist.size()) {\n"),
+        ("        MessageObject nextAudio = voiceMessagesPlaylist.get(1);\n",
+         "        MessageObject nextAudio = voiceMessagesPlaylist.get(1);\n"
+         "        if (nextAudio.isVoice() && A11yConfig.getNoVoiceAutoDownload()) {\n"
+         "            return;\n"
+         "        }\n"),
+    ], "Voice autoplay switch")
+
+    # 3. the Archived chats row
+    edit("org/telegram/ui/Cells/DialogCell.java", "a11yAppendArchivePreview", [
+        ("        if (message == null || currentDialogFolderId != 0) {\n            return sb;\n        }\n",
+         "        if (currentDialogFolderId != 0 && message != null && org.telegram.messenger.A11yConfig.getArchivePreview()) {\n"
+         "            a11yAppendArchivePreview(sb);\n"
+         "        }\n"
+         "        if (message == null || currentDialogFolderId != 0) {\n            return sb;\n        }\n"),
+        ("    private CharSequence buildAccessibilityTextBody() {\n",
+         "    // a11y-fork: the Archived chats row reads its newest message the way a chat row reads its own\n"
+         "    private void a11yAppendArchivePreview(StringBuilder sb) {\n"
+         "        final long did = message.getDialogId();\n"
+         "        final MessagesController controller = MessagesController.getInstance(currentAccount);\n"
+         "        if (DialogObject.isEncryptedDialog(did)) {\n"
+         "            sb.append(getString(R.string.AccDescrSecretChat)).append(\". \");\n"
+         "            return;\n"
+         "        }\n"
+         "        if (did > 0) {\n"
+         "            final TLRPC.User u = controller.getUser(did);\n"
+         "            if (u != null) {\n"
+         "                sb.append(u.self ? getString(R.string.SavedMessages) : ContactsController.formatName(u.first_name, u.last_name)).append(\". \");\n"
+         "            }\n"
+         "        } else {\n"
+         "            final TLRPC.Chat c = controller.getChat(-did);\n"
+         "            if (c != null) {\n"
+         "                sb.append(c.title).append(\". \");\n"
+         "            }\n"
+         "            if (!message.isOut() && message.isFromUser() && message.messageOwner.action == null) {\n"
+         "                final TLRPC.User from = controller.getUser(message.messageOwner.from_id.user_id);\n"
+         "                if (from != null) {\n"
+         "                    sb.append(ContactsController.formatName(from.first_name, from.last_name)).append(\". \");\n"
+         "                }\n"
+         "            }\n"
+         "        }\n"
+         "        final StringBuilder text = new StringBuilder();\n"
+         "        if (message.messageText != null) {\n"
+         "            text.append(message.messageText);\n"
+         "        }\n"
+         "        if (!message.isMediaEmpty() && message.caption != null && message.caption.length() > 0) {\n"
+         "            if (text.length() > 0) {\n"
+         "                text.append(\". \");\n"
+         "            }\n"
+         "            text.append(message.caption);\n"
+         "        }\n"
+         "        if (text.length() > 300) {\n"
+         "            text.setLength(300);\n"
+         "        }\n"
+         "        if (text.length() > 0) {\n"
+         "            sb.append(text).append(\". \");\n"
+         "        }\n"
+         "        final String date = org.telegram.messenger.A11yConfig.getSolarCalendar()\n"
+         "                ? org.telegram.messenger.A11yConfig.formatSolarDateAudio(message.messageOwner.date)\n"
+         "                : LocaleController.formatDateAudio(message.messageOwner.date, true);\n"
+         "        sb.append(message.isOut()\n"
+         "                ? LocaleController.formatString(\"AccDescrSentDate\", R.string.AccDescrSentDate, date)\n"
+         "                : LocaleController.formatString(\"AccDescrReceivedDate\", R.string.AccDescrReceivedDate, date));\n"
+         "        sb.append(\". \");\n"
+         "    }\n\n"
+         "    private CharSequence buildAccessibilityTextBody() {\n"),
+    ], "Archive row preview")
+
+    # strings
+    rows = [
+        ("A11yNoVoiceDownloadLabel", "Don't auto-download voice messages: %s", "پیام‌های صوتی خودکار دانلود نشوند: %s", "عدم تنزيل الرسائل الصوتية تلقائيًا: %s"),
+        ("A11yNoVoiceAutoplayLabel", "Don't auto-play the next voice message: %s", "پیام صوتی بعدی خودکار پخش نشود: %s", "عدم تشغيل الرسالة الصوتية التالية تلقائيًا: %s"),
+        ("A11yArchivePreviewLabel", "Read the last message on the Archived chats row: %s", "خواندن آخرین پیام روی ردیف چت‌های بایگانی‌شده: %s", "قراءة آخر رسالة على صف المحادثات المؤرشفة: %s"),
+    ]
+    for name, en, fa, ar in rows:
+        for folder, value in (("values", en), ("values-fa", fa), ("values-ar", ar)):
+            _set_string(RES / folder / "strings.xml", name, value.replace("'", "\\'"))
+
+    # settings switches
+    t = cfgp.read_text(encoding="utf-8")
+    if "a11y-fork: reply voice archive settings" in t:
+        return
+    bm = re.search(r"private static java\.util\.ArrayList<String> buildSettingsItems\(\) \{\n(.*?)\n        return items;\n    \}\n", t, re.S)
+    switch_end = ("                default:\n"
+                  "                    return;\n"
+                  "            }\n"
+                  "            refresh.run();\n")
+    anchor = "    private static void showVoiceQualityPicker(final Activity activity, final Runnable onChanged) {\n"
+    if not bm or t.count(switch_end) != 1 or t.count(anchor) != 1:
+        print("WARN: A11yConfig settings anchors not found (reply/voice/archive)")
+        return
+    first = bm.group(1).count("items.add(")
+    settings = [("A11yNoVoiceDownloadLabel", "NoVoiceAutoDownload", "a11y_no_voice_autodownload"),
+                ("A11yNoVoiceAutoplayLabel", "NoVoiceAutoPlay", "a11y_no_voice_autoplay"),
+                ("A11yArchivePreviewLabel", "ArchivePreview", "a11y_archive_preview")]
+    add_rows = "".join("\n        items.add(LocaleController.formatString(R.string.%s, onOff(get%s())));" % (s, n)
+                       for s, n, _ in settings)
+    t = t[:bm.end(1)] + add_rows + t[bm.end(1):]
+    cases = "".join("                case %d:\n"
+                    "                    set%s(!get%s());\n"
+                    "                    message = LocaleController.formatString(R.string.%s, onOff(get%s()));\n"
+                    "                    break;\n" % (first + i, n, n, s, n)
+                    for i, (s, n, _) in enumerate(settings))
+    t = t.replace(switch_end, cases + switch_end, 1)
+    code = "    // a11y-fork: reply voice archive settings (all Off by default)\n"
+    for _, n, key in settings:
+        code += ("    public static boolean get%s() {\n"
+                 "        try {\n"
+                 "            return MessagesController.getGlobalMainSettings().getBoolean(\"%s\", false);\n"
+                 "        } catch (Throwable ignore) {\n"
+                 "            return false;\n"
+                 "        }\n"
+                 "    }\n\n"
+                 "    public static void set%s(boolean value) {\n"
+                 "        try {\n"
+                 "            MessagesController.getGlobalMainSettings().edit().putBoolean(\"%s\", value).apply();\n"
+                 "        } catch (Throwable ignore) {\n"
+                 "        }\n"
+                 "    }\n\n") % (n, key, n, key)
+    t = t.replace(anchor, code + anchor, 1)
+    cfgp.write_text(t, encoding="utf-8")
+    print("Voice and archive switches in Accessible settings (default Off) OK")
+
+
+def patch_bot_status_autodownload_sponsor() -> None:
+    """Three fixes reported by users.
+
+    * The status preview read "last seen a long time ago" on bot rows: bots have no last seen.
+    * The auto-download choice only ever held back files under 512 KB, so anything bigger still downloaded.
+      Two more choices stop every size (with or without voice messages); the old three keep their behaviour and
+      now say the size limit. The default does not change.
+    * "Hide sponsor channel" only asked the server to hide it when the list was resumed, often before the sponsor
+      had even arrived. The chat list now never pins it while the switch is on."""
+    def edit(rel, marker, pairs, what):
+        p = JAVA / rel
+        if not p.exists():
+            print("WARN: %s missing (%s)" % (rel, what))
+            return
+        t = p.read_text(encoding="utf-8")
+        if marker in t:
+            return
+        for old, new, count in pairs:
+            if t.count(old) != count:
+                print("WARN: anchor found %d times, expected %d, in %s (%s)" % (t.count(old), count, rel, what))
+                return
+            t = t.replace(old, new)
+        p.write_text(t, encoding="utf-8")
+        print("%s OK" % what)
+
+    edit("org/telegram/ui/Cells/DialogCell.java", "a11y-fork: no last seen for bots", [(
+        "        if (user != null && org.telegram.messenger.A11yConfig.getShowStatusInPreview()) {\n",
+        "        // a11y-fork: no last seen for bots, service accounts or Saved Messages\n"
+        "        if (user != null && !user.bot && !user.self && !MessagesController.isSupportUser(user)\n"
+        "                && org.telegram.messenger.A11yConfig.getShowStatusInPreview()) {\n", 1)],
+        "Status preview skips bots")
+
+    edit("org/telegram/messenger/A11yConfig.java", "SMALL_FILES_NOTHING", [
+        ("    public static final int SMALL_FILES_OFF = 2;\n",
+         "    public static final int SMALL_FILES_OFF = 2;\n"
+         "    public static final int SMALL_FILES_NOTHING_BUT_VOICE = 3; // every size\n"
+         "    public static final int SMALL_FILES_NOTHING = 4; // every size, voice too\n\n"
+         "    public static boolean blocksAllAutoDownload() {\n"
+         "        return getSmallFilesAutoDownloadMode() >= SMALL_FILES_NOTHING_BUT_VOICE;\n"
+         "    }\n", 1),
+        ("mode > SMALL_FILES_OFF ? SMALL_FILES_VOICE_ONLY : mode;",
+         "mode > SMALL_FILES_NOTHING ? SMALL_FILES_VOICE_ONLY : mode;", 1),
+        ("mode > SMALL_FILES_OFF) mode = SMALL_FILES_VOICE_ONLY;",
+         "mode > SMALL_FILES_NOTHING) mode = SMALL_FILES_VOICE_ONLY;", 1),
+        ("            case SMALL_FILES_OFF:\n                return LocaleController.getString(R.string.A11ySmallFilesOff);\n",
+         "            case SMALL_FILES_OFF:\n                return LocaleController.getString(R.string.A11ySmallFilesOff);\n"
+         "            case SMALL_FILES_NOTHING_BUT_VOICE:\n                return LocaleController.getString(R.string.A11yAutoDownloadOnlyVoice);\n"
+         "            case SMALL_FILES_NOTHING:\n                return LocaleController.getString(R.string.A11yAutoDownloadNothing);\n", 1),
+        ("            int mode = getSmallFilesAutoDownloadMode();\n            if (mode == SMALL_FILES_AUTO) {\n",
+         "            int mode = getSmallFilesAutoDownloadMode();\n"
+         "            if (mode == SMALL_FILES_NOTHING_BUT_VOICE) {\n"
+         "                return type != DownloadController.AUTODOWNLOAD_TYPE_AUDIO;\n"
+         "            }\n"
+         "            if (mode == SMALL_FILES_NOTHING) {\n"
+         "                return true;\n"
+         "            }\n"
+         "            if (mode == SMALL_FILES_AUTO) {\n", 1),
+        ("                LocaleController.getString(R.string.A11ySmallFilesOff)\n",
+         "                LocaleController.getString(R.string.A11ySmallFilesOff),\n"
+         "                LocaleController.getString(R.string.A11yAutoDownloadOnlyVoice),\n"
+         "                LocaleController.getString(R.string.A11yAutoDownloadNothing)\n", 1),
+    ], "Auto-download: choices for every size")
+
+    # video preloading and next-track loading do not go through blockAutoDownload
+    edit("org/telegram/messenger/DownloadController.java", "blocksAllAutoDownload", [
+        ("if (isVideo && preset.preloadVideo && size > maxSize",
+         "if (isVideo && preset.preloadVideo && !A11yConfig.blocksAllAutoDownload() && size > maxSize", 4),
+        ("    protected boolean canDownloadNextTrack() {\n",
+         "    protected boolean canDownloadNextTrack() {\n"
+         "        if (A11yConfig.blocksAllAutoDownload()) {\n"
+         "            return false;\n"
+         "        }\n", 1),
+    ], "Auto-download: no preloading when everything is off")
+
+    edit("org/telegram/messenger/MessagesController.java", "a11y-fork: hidden sponsor", [(
+        "        if (promoDialog != null && isLeftPromoChannel) {\n            allDialogs.add(0, promoDialog);\n",
+        "        // a11y-fork: hidden sponsor is not pinned on the chat list\n"
+        "        if (promoDialog != null && isLeftPromoChannel && !A11yConfig.getHideSponsorChannel()) {\n"
+        "            allDialogs.add(0, promoDialog);\n", 1)],
+        "Hidden sponsor channel stays off the chat list")
+
+    edit("org/telegram/messenger/A11yConfig.java", "a11y-fork: redraw the list for the sponsor switch", [(
+        "            MessagesController.getGlobalMainSettings().edit().putBoolean(PREF_HIDE_SPONSOR, value).apply();\n",
+        "            MessagesController.getGlobalMainSettings().edit().putBoolean(PREF_HIDE_SPONSOR, value).apply();\n"
+        "            // a11y-fork: redraw the list for the sponsor switch\n"
+        "            final int account = UserConfig.selectedAccount;\n"
+        "            AndroidUtilities.runOnUIThread(() -> {\n"
+        "                MessagesController.getInstance(account).sortDialogs(null);\n"
+        "                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.dialogsNeedReload, true);\n"
+        "            });\n", 1)],
+        "Sponsor switch applies at once")
+
+    for name, en, fa, ar in [
+        ("A11ySmallFilesVoiceOnly", "No small files (under 512 KB), except voice messages",
+         "فایل‌های کوچک (زیر ۵۱۲ کیلوبایت) خودکار دانلود نشوند، به‌جز پیام صوتی",
+         "عدم تنزيل الملفات الصغيرة (أقل من 512 ك.ب) باستثناء الرسائل الصوتية"),
+        ("A11ySmallFilesOff", "No small files (under 512 KB), and no voice messages",
+         "فایل‌های کوچک (زیر ۵۱۲ کیلوبایت) و پیام صوتی خودکار دانلود نشوند",
+         "عدم تنزيل الملفات الصغيرة (أقل من 512 ك.ب) ولا الرسائل الصوتية"),
+        ("A11yAutoDownloadOnlyVoice", "Download nothing automatically, except voice messages",
+         "هیچ چیز خودکار دانلود نشود، به‌جز پیام صوتی",
+         "عدم تنزيل أي شيء تلقائيًا باستثناء الرسائل الصوتية"),
+        ("A11yAutoDownloadNothing", "Download nothing automatically",
+         "هیچ چیز خودکار دانلود نشود", "عدم تنزيل أي شيء تلقائيًا"),
+    ]:
+        for folder, value in (("values", en), ("values-fa", fa), ("values-ar", ar)):
+            _set_string(RES / folder / "strings.xml", name, value)
+
+
+def patch_download_settings_tidy() -> None:
+    """Auto-download settings in one place and without overlap.
+
+    The radio list is about files only (3 choices: Telegram's settings, no small files, no files at all) and voice
+    messages have their own switch, so they are no longer controlled from two places. The two older "no voice
+    messages either" choices are moved over to the matching choice plus the voice switch. The two voice rows
+    stand right under the file row."""
+    p = JAVA / "org/telegram/messenger/A11yConfig.java"
+    if not p.exists():
+        return
+    t = p.read_text(encoding="utf-8")
+    marker = "a11y-fork: download settings tidy"
+    if marker in t:
+        return
+    bm = re.search(r"private static java\.util\.ArrayList<String> buildSettingsItems\(\) \{\n(.*?)\n        return items;\n    \}\n", t, re.S)
+    if not bm:
+        print("WARN: settings rows not found (download settings tidy)")
+        return
+    rows = [ln for ln in bm.group(1).split("\n") if "items.add(" in ln]
+    small = [i for i, ln in enumerate(rows) if "SmallFiles" in ln]
+    voice = [i for i, ln in enumerate(rows) if "A11yNoVoiceDownloadLabel" in ln]
+    head = "    private static void handleSettingsClick(final Activity activity, int which, final Runnable refresh) {\n"
+    getter = "    public static int getSmallFilesAutoDownloadMode() {\n"
+    allow = "            return getSmallFilesAutoDownloadMode() == SMALL_FILES_AUTO && size > 0 && size <= SMALL_FILE_MAX_SIZE;\n"
+    checked = ".setSingleChoiceItems(labels, getSmallFilesAutoDownloadMode(), (d, which) -> {\n                    setSmallFilesAutoDownloadMode(which);\n"
+    labels = re.search(r"(?s)    private static void showSmallFilesModePicker\(.*?final String\[\] labels = new String\[\]\{\n(.*?)\n        \};\n", t)
+    if len(small) != 1 or len(voice) != 1 or small[0] >= voice[0] or labels is None \
+            or any(t.count(x) != 1 for x in (head, getter, allow, checked)):
+        print("WARN: anchors not found (download settings tidy)")
+        return
+    s, f = small[0], voice[0]
+    t = t[:labels.start(1)] + (
+        "                LocaleController.getString(R.string.A11ySmallFilesAuto),\n"
+        "                LocaleController.getString(R.string.A11ySmallFilesVoiceOnly),\n"
+        "                LocaleController.getString(R.string.A11yAutoDownloadOnlyVoice)") + t[labels.end(1):]
+    t = t.replace(checked,
+        ".setSingleChoiceItems(labels, getSmallFilesAutoDownloadMode() == SMALL_FILES_AUTO ? 0\n"
+        "                        : blocksAllAutoDownload() ? 2 : 1, (d, which) -> {\n"
+        "                    setSmallFilesAutoDownloadMode(which == 0 ? SMALL_FILES_AUTO\n"
+        "                            : which == 1 ? SMALL_FILES_VOICE_ONLY : SMALL_FILES_NOTHING_BUT_VOICE);\n", 1)
+    # voice messages are the voice switch's business, also in the "let small files through" mode
+    t = t.replace(allow,
+        "            if (type == DownloadController.AUTODOWNLOAD_TYPE_AUDIO && getNoVoiceAutoDownload()) {\n"
+        "                return false;\n"
+        "            }\n" + allow, 1)
+    # move the older "no voice either" choices over once
+    t = t.replace(getter,
+        "    // " + marker + ": 2 and 4 also held back voice messages, which is the voice switch now\n"
+        "    public static int getSmallFilesAutoDownloadMode() {\n"
+        "        int mode = a11yStoredSmallFilesMode();\n"
+        "        if (mode == SMALL_FILES_OFF || mode == SMALL_FILES_NOTHING) {\n"
+        "            mode = mode == SMALL_FILES_OFF ? SMALL_FILES_VOICE_ONLY : SMALL_FILES_NOTHING_BUT_VOICE;\n"
+        "            try {\n"
+        "                setNoVoiceAutoDownload(true);\n"
+        "                MessagesController.getGlobalMainSettings().edit().putInt(PREF_SMALL_FILES_MODE, mode).apply();\n"
+        "            } catch (Throwable ignore) {\n"
+        "            }\n"
+        "        }\n"
+        "        return mode;\n"
+        "    }\n\n"
+        "    private static int a11yStoredSmallFilesMode() {\n", 1)
+    # voice rows right under the file row; the click handler keeps its case numbers
+    bm = re.search(r"private static java\.util\.ArrayList<String> buildSettingsItems\(\) \{\n(.*?)\n        return items;\n    \}\n", t, re.S)
+    t = t[:bm.end(1)] + (
+        "\n        // the three download rows stand together\n"
+        "        final String a11yVoiceDownloadRow = items.remove(%d);\n"
+        "        final String a11yVoicePlayRow = items.remove(%d);\n"
+        "        items.add(%d, a11yVoiceDownloadRow);\n"
+        "        items.add(%d, a11yVoicePlayRow);" % (f, f, s + 1, s + 2)) + t[bm.end(1):]
+    t = t.replace(head,
+        "    private static int a11yRowToCase(int row) {\n"
+        "        if (row <= %d) return row;\n"
+        "        if (row == %d) return %d;\n"
+        "        if (row == %d) return %d;\n"
+        "        if (row < %d) return row - 2;\n"
+        "        return row;\n"
+        "    }\n\n" % (s, s + 1, f, s + 2, f + 1, f + 2)
+        + "    private static void handleSettingsClick(final Activity activity, int row, final Runnable refresh) {\n"
+          "        final int which = a11yRowToCase(row);\n", 1)
+    p.write_text(t, encoding="utf-8")
+    print("Download settings tidied (file row %d, voice rows moved from %d) OK" % (s, f))
+
+    for name, en, fa, ar in [
+        ("A11ySmallFilesModeLabel", "Auto-download of files: %s", "دانلود خودکار فایل‌ها: %s", "التنزيل التلقائي للملفات: %s"),
+        ("A11ySmallFilesPickerTitle", "Auto-download of files", "دانلود خودکار فایل‌ها", "التنزيل التلقائي للملفات"),
+        ("A11ySmallFilesAuto", "Download small files; the rest as in Telegram's settings",
+         "فایل‌های کوچک دانلود شوند؛ بقیه طبق تنظیمات تلگرام", "تنزيل الملفات الصغيرة، والباقي حسب إعدادات تيليجرام"),
+        ("A11ySmallFilesVoiceOnly", "No small files (under 512 KB)",
+         "فایل‌های کوچک (زیر ۵۱۲ کیلوبایت) دانلود نشوند", "عدم تنزيل الملفات الصغيرة (أقل من 512 ك.ب)"),
+        ("A11yAutoDownloadOnlyVoice", "No files at all", "هیچ فایلی دانلود نشود", "عدم تنزيل أي ملف"),
+    ]:
+        for folder, value in (("values", en), ("values-fa", fa), ("values-ar", ar)):
+            _set_string(RES / folder / "strings.xml", name, value.replace("'", "\\'"))
 
 
 # ---- legacy versions, used only when the fork patch is NOT applied (plain upstream tree) ----
@@ -8482,6 +8902,9 @@ def main() -> int:
     patch_round3_download_beep()
     patch_beep_output()
     patch_forward_choice_setting()
+    patch_reply_voice_archive()
+    patch_bot_status_autodownload_sponsor()
+    patch_download_settings_tidy()
     patch_download_cancel_announce()
     patch_private_seen_loading_text()
     patch_round3_category_folders()
