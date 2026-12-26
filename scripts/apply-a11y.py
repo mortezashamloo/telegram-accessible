@@ -4001,6 +4001,101 @@ def patch_bot_status_autodownload_sponsor() -> None:
             _set_string(RES / folder / "strings.xml", name, value)
 
 
+def patch_download_settings_tidy() -> None:
+    """Auto-download settings in one place and without overlap.
+
+    The radio list is about files only (3 choices: Telegram's settings, no small files, no files at all) and voice
+    messages have their own switch, so they are no longer controlled from two places. The two older "no voice
+    messages either" choices are moved over to the matching choice plus the voice switch. The two voice rows
+    stand right under the file row."""
+    p = JAVA / "org/telegram/messenger/A11yConfig.java"
+    if not p.exists():
+        return
+    t = p.read_text(encoding="utf-8")
+    marker = "a11y-fork: download settings tidy"
+    if marker in t:
+        return
+    bm = re.search(r"private static java\.util\.ArrayList<String> buildSettingsItems\(\) \{\n(.*?)\n        return items;\n    \}\n", t, re.S)
+    if not bm:
+        print("WARN: settings rows not found (download settings tidy)")
+        return
+    rows = [ln for ln in bm.group(1).split("\n") if "items.add(" in ln]
+    small = [i for i, ln in enumerate(rows) if "SmallFiles" in ln]
+    voice = [i for i, ln in enumerate(rows) if "A11yNoVoiceDownloadLabel" in ln]
+    head = "    private static void handleSettingsClick(final Activity activity, int which, final Runnable refresh) {\n"
+    getter = "    public static int getSmallFilesAutoDownloadMode() {\n"
+    allow = "            return getSmallFilesAutoDownloadMode() == SMALL_FILES_AUTO && size > 0 && size <= SMALL_FILE_MAX_SIZE;\n"
+    checked = ".setSingleChoiceItems(labels, getSmallFilesAutoDownloadMode(), (d, which) -> {\n                    setSmallFilesAutoDownloadMode(which);\n"
+    labels = re.search(r"(?s)    private static void showSmallFilesModePicker\(.*?final String\[\] labels = new String\[\]\{\n(.*?)\n        \};\n", t)
+    if len(small) != 1 or len(voice) != 1 or small[0] >= voice[0] or labels is None \
+            or any(t.count(x) != 1 for x in (head, getter, allow, checked)):
+        print("WARN: anchors not found (download settings tidy)")
+        return
+    s, f = small[0], voice[0]
+    t = t[:labels.start(1)] + (
+        "                LocaleController.getString(R.string.A11ySmallFilesAuto),\n"
+        "                LocaleController.getString(R.string.A11ySmallFilesVoiceOnly),\n"
+        "                LocaleController.getString(R.string.A11yAutoDownloadOnlyVoice)") + t[labels.end(1):]
+    t = t.replace(checked,
+        ".setSingleChoiceItems(labels, getSmallFilesAutoDownloadMode() == SMALL_FILES_AUTO ? 0\n"
+        "                        : blocksAllAutoDownload() ? 2 : 1, (d, which) -> {\n"
+        "                    setSmallFilesAutoDownloadMode(which == 0 ? SMALL_FILES_AUTO\n"
+        "                            : which == 1 ? SMALL_FILES_VOICE_ONLY : SMALL_FILES_NOTHING_BUT_VOICE);\n", 1)
+    # voice messages are the voice switch's business, also in the "let small files through" mode
+    t = t.replace(allow,
+        "            if (type == DownloadController.AUTODOWNLOAD_TYPE_AUDIO && getNoVoiceAutoDownload()) {\n"
+        "                return false;\n"
+        "            }\n" + allow, 1)
+    # move the older "no voice either" choices over once
+    t = t.replace(getter,
+        "    // " + marker + ": 2 and 4 also held back voice messages, which is the voice switch now\n"
+        "    public static int getSmallFilesAutoDownloadMode() {\n"
+        "        int mode = a11yStoredSmallFilesMode();\n"
+        "        if (mode == SMALL_FILES_OFF || mode == SMALL_FILES_NOTHING) {\n"
+        "            mode = mode == SMALL_FILES_OFF ? SMALL_FILES_VOICE_ONLY : SMALL_FILES_NOTHING_BUT_VOICE;\n"
+        "            try {\n"
+        "                setNoVoiceAutoDownload(true);\n"
+        "                MessagesController.getGlobalMainSettings().edit().putInt(PREF_SMALL_FILES_MODE, mode).apply();\n"
+        "            } catch (Throwable ignore) {\n"
+        "            }\n"
+        "        }\n"
+        "        return mode;\n"
+        "    }\n\n"
+        "    private static int a11yStoredSmallFilesMode() {\n", 1)
+    # voice rows right under the file row; the click handler keeps its case numbers
+    bm = re.search(r"private static java\.util\.ArrayList<String> buildSettingsItems\(\) \{\n(.*?)\n        return items;\n    \}\n", t, re.S)
+    t = t[:bm.end(1)] + (
+        "\n        // the three download rows stand together\n"
+        "        final String a11yVoiceDownloadRow = items.remove(%d);\n"
+        "        final String a11yVoicePlayRow = items.remove(%d);\n"
+        "        items.add(%d, a11yVoiceDownloadRow);\n"
+        "        items.add(%d, a11yVoicePlayRow);" % (f, f, s + 1, s + 2)) + t[bm.end(1):]
+    t = t.replace(head,
+        "    private static int a11yRowToCase(int row) {\n"
+        "        if (row <= %d) return row;\n"
+        "        if (row == %d) return %d;\n"
+        "        if (row == %d) return %d;\n"
+        "        if (row < %d) return row - 2;\n"
+        "        return row;\n"
+        "    }\n\n" % (s, s + 1, f, s + 2, f + 1, f + 2)
+        + "    private static void handleSettingsClick(final Activity activity, int row, final Runnable refresh) {\n"
+          "        final int which = a11yRowToCase(row);\n", 1)
+    p.write_text(t, encoding="utf-8")
+    print("Download settings tidied (file row %d, voice rows moved from %d) OK" % (s, f))
+
+    for name, en, fa, ar in [
+        ("A11ySmallFilesModeLabel", "Auto-download of files: %s", "دانلود خودکار فایل‌ها: %s", "التنزيل التلقائي للملفات: %s"),
+        ("A11ySmallFilesPickerTitle", "Auto-download of files", "دانلود خودکار فایل‌ها", "التنزيل التلقائي للملفات"),
+        ("A11ySmallFilesAuto", "Download small files; the rest as in Telegram's settings",
+         "فایل‌های کوچک دانلود شوند؛ بقیه طبق تنظیمات تلگرام", "تنزيل الملفات الصغيرة، والباقي حسب إعدادات تيليجرام"),
+        ("A11ySmallFilesVoiceOnly", "No small files (under 512 KB)",
+         "فایل‌های کوچک (زیر ۵۱۲ کیلوبایت) دانلود نشوند", "عدم تنزيل الملفات الصغيرة (أقل من 512 ك.ب)"),
+        ("A11yAutoDownloadOnlyVoice", "No files at all", "هیچ فایلی دانلود نشود", "عدم تنزيل أي ملف"),
+    ]:
+        for folder, value in (("values", en), ("values-fa", fa), ("values-ar", ar)):
+            _set_string(RES / folder / "strings.xml", name, value.replace("'", "\\'"))
+
+
 # ---- legacy versions, used only when the fork patch is NOT applied (plain upstream tree) ----
 def patch_dialogcell_preview_muted_status_legacy() -> None:
     """
@@ -8809,6 +8904,7 @@ def main() -> int:
     patch_forward_choice_setting()
     patch_reply_voice_archive()
     patch_bot_status_autodownload_sponsor()
+    patch_download_settings_tidy()
     patch_download_cancel_announce()
     patch_private_seen_loading_text()
     patch_round3_category_folders()
