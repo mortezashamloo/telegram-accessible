@@ -542,6 +542,38 @@ _TLGEN_RENAME = (
 _TLGEN_RENAME_RE = [(re.compile(re.escape(a) + r"\b"), b) for a, b in _TLGEN_RENAME]
 
 
+def _drop_tgnet_parts_if_rewritten(patch: Path) -> Path:
+    """Telegram 13.5.0 rewrote tgnet: the temp-address machinery the fork's spare-addresses
+    retry stands on is gone (authKeyTemp, PFS_ENABLED, currentPortNumIpv4Temp are no longer
+    fields of Datacenter), the onConnectionClosed hook itself no longer exists, and the -404
+    hunk squeezes into the reworked onConnectionDataReceived where connection/datacenter are
+    not even declared (native compile errors). When the tree's Datacenter no longer has
+    authKeyTemp, the fork's jni/tgnet parts are dropped whole; an older Telegram still gets
+    the fork's spare-addresses retry as before."""
+    import tempfile
+    dc = Path("telegram/TMessagesProj/jni/tgnet/Datacenter.cpp")
+    if not dc.exists() or "authKeyTemp" in dc.read_text(encoding="utf-8", errors="replace"):
+        return patch
+    data = patch.read_bytes()
+    parts = re.split(rb"(?m)^(?=diff --git )", data)
+    out, dropped = [], []
+    for part in parts:
+        m = re.match(rb"diff --git a/(\S+) b/(\S+)", part)
+        if m and m.group(2).decode("utf-8", "replace").startswith("TMessagesProj/jni/tgnet/"):
+            dropped.append(m.group(2).decode())
+            continue
+        out.append(part)
+    if not dropped:
+        return patch
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".patch")
+    tmp.write(b"".join(out))
+    tmp.close()
+    print("mehran-a11y.patch: %d tgnet part(s) dropped for Telegram 13.5.0's rewritten tgnet "
+          "(the fork's spare-addresses retry has nothing left to hook into): %s"
+          % (len(dropped), ", ".join(x.rsplit("/", 1)[-1] for x in dropped)))
+    return Path(tmp.name)
+
+
 def _tlgen_rename_fixup() -> None:
     """Rename the moved TL schema references (fork patch + our own steps write the old names)
     and give files that come to use a TLGen_ type the org.telegram.tlgen wildcard import.
@@ -647,6 +679,7 @@ def apply_mehran_patch() -> None:
         print("mehran-a11y.patch: %d file(s) no longer exist in this Telegram and are skipped: %s"
               % (len(skipped), ", ".join(x.rsplit("/", 1)[-1] for x in skipped)))
     patch = _fix_patch_for_new_header(patch)
+    patch = _drop_tgnet_parts_if_rewritten(patch)
     chk = subprocess.run(["git", "apply", "--check", "-p1", "--whitespace=nowarn", str(patch)],
                          cwd="telegram", capture_output=True, text=True)
     if chk.returncode == 0:
