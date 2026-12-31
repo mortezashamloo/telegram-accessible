@@ -169,6 +169,282 @@ def _port_mehran_rejects(rejects):
                 target.write_text(t, encoding="utf-8")
                 done = True
                 print("mehran-a11y.patch: redone by hand for the newest Telegram: ChatActivityEnterView voice/video button")
+        elif target.name == "ConnectionsManager.cpp" and target.exists():
+            # the fork's spare-addresses retry hook lived in onConnectionClosed(); Telegram
+            # 13.5.0 rewrote tgnet (the file shrank from ~190 KB to ~78 KB) and that handler
+            # is gone entirely, so there is nothing left to hook: the hunk is dropped
+            if "onConnectionClosed" not in target.read_text(encoding="utf-8", errors="replace"):
+                done = True
+                print("mehran-a11y.patch: spare-addresses retry skipped (Telegram 13.5.0 removed onConnectionClosed)")
+        elif target.name == "ChatMessageCell.java" and target.exists():
+            # the via-bot field the fork's a11y code reads, and replyPanelIsForward it shares
+            # with the accessibility node provider; 13.5.0 renamed TLRPC.User in the field
+            # block, which broke the patch hunk that declared them
+            t = target.read_text(encoding="utf-8")
+            ok = True
+            if "    CharSequence accessibilityViaBotText;\n" not in t:
+                anchor = "    private TLGen_User currentViaBotUser;\n"
+                if t.count(anchor) != 1:
+                    ok = False
+                else:
+                    add = ("    // the bot a message was sent through, in the words drawn at its top, while they are drawn\n"
+                           "    CharSequence accessibilityViaBotText;\n")
+                    t = t.replace(anchor, anchor + add, 1)
+            if ok and t.count("    private boolean replyPanelIsForward;\n") == 1:
+                t = t.replace("    private boolean replyPanelIsForward;\n", "    boolean replyPanelIsForward;\n", 1)
+            elif ok and "    boolean replyPanelIsForward;\n" not in t:
+                ok = False
+            if ok:
+                target.write_text(t, encoding="utf-8")
+                done = True
+                print("mehran-a11y.patch: redone by hand for the newest Telegram: ChatMessageCell via-bot field + replyPanelIsForward")
+        elif target.name == "ChatMessagePoll.java" and target.exists():
+            # lastResultsObj is read by the fork's poll a11y code; 13.5.0 renamed its type
+            t = target.read_text(encoding="utf-8")
+            old = "    private TLGen_PollResults lastResultsObj;\n"
+            if t.count(old) == 1:
+                t = t.replace(old, "    TLGen_PollResults lastResultsObj;\n", 1)
+                target.write_text(t, encoding="utf-8")
+                done = True
+                print("mehran-a11y.patch: redone by hand for the newest Telegram: ChatMessagePoll.lastResultsObj package-private")
+        elif target.name == "ChatActivity.java" and target.exists():
+            # the fork drops upstream's own OPTION_OPEN_PROFILE case (the a11y node provider
+            # opens the profile instead); 13.5.0 renamed TLRPC.Peer inside the block, which
+            # broke the hunk that deleted it
+            t = target.read_text(encoding="utf-8")
+            block = ("            case OPTION_OPEN_PROFILE: {\n"
+                     "                TLGen_Peer from = selectedObject.messageOwner.from_id;\n"
+                     "                openUserProfile(from.user_id != 0 ? from.user_id : from.channel_id != 0 ? from.channel_id : from.chat_id);\n"
+                     "                break;\n"
+                     "            }\n")
+            if t.count(block) == 1:
+                t = t.replace(block, "", 1)
+                target.write_text(t, encoding="utf-8")
+                done = True
+                print("mehran-a11y.patch: redone by hand for the newest Telegram: upstream's OPTION_OPEN_PROFILE case removed")
+        elif target.name in ("VideoTimelinePlayView.java", "VideoTimelineView.java") and target.exists():
+            # the fork's a11y hunks for both timeline views applied, but the import hunk did
+            # not: upstream rearranged the import block. Add what the applied code needs.
+            t = target.read_text(encoding="utf-8")
+            need = ["android.os.Bundle", "androidx.annotation.NonNull", "androidx.annotation.Nullable",
+                    "androidx.core.view.ViewCompat", "androidx.core.view.accessibility.AccessibilityNodeInfoCompat",
+                    "androidx.customview.widget.ExploreByTouchHelper", "org.telegram.messenger.LocaleController"]
+            missing = [x for x in need if ("import %s;" % x) not in t]
+            m = list(re.finditer(r"(?m)^import [^\n]*;\n", t))
+            if missing and m:
+                pos = m[-1].end()
+                add = "".join("import %s;\n" % x for x in missing)
+                target.write_text(t[:pos] + add + t[pos:], encoding="utf-8")
+                done = True
+                print("mehran-a11y.patch: redone by hand for the newest Telegram: %s imports (%d added)"
+                      % (target.name, len(missing)))
+        elif target.name == "PeerStoriesView.java" and target.exists():
+            # the story viewer's header title/subtitle told to the screen reader; 13.5.0
+            # renamed TLRPC.User/Chat around the setText calls, which broke the hunks
+            t = target.read_text(encoding="utf-8")
+            ok = True
+            changed = False
+            a = "                    headerView.titleView.setText(text);\n"
+            if "headerView.setContentDescription(text);\n" not in t:
+                if t.count(a) != 1:
+                    ok = False
+                else:
+                    t = t.replace(a, a + "                    headerView.setContentDescription(text);\n", 1)
+                    changed = True
+            b = "                    headerView.titleView.setText(null);\n"
+            if ok and "headerView.setContentDescription(null);\n" not in t:
+                if t.count(b) != 1:
+                    ok = False
+                else:
+                    t = t.replace(b, b + "                    headerView.setContentDescription(null);\n", 1)
+                    changed = True
+            c = "            headerView.titleView.setText(AndroidUtilities.removeDiacritics(chat == null ? \"\" : chat.title));\n"
+            cn = ("            final String chatTitle = AndroidUtilities.removeDiacritics(chat == null ? \"\" : chat.title);\n"
+                  "            headerView.titleView.setText(chatTitle);\n"
+                  "            headerView.setContentDescription(TextUtils.isEmpty(chatTitle) ? null : chatTitle);\n")
+            if ok and "final String chatTitle" not in t:
+                if t.count(c) != 1:
+                    ok = False
+                else:
+                    t = t.replace(c, cn, 1)
+                    changed = True
+            # the repost author as the subtitle's description
+            r1 = ("getUser(panel.peerId);\n"
+                  "                            avatar.setUser(user);\n"
+                  "                            ssb.append(UserObject.getUserName(user));\n")
+            n1 = ("getUser(panel.peerId);\n"
+                  "                            avatar.setUser(user);\n"
+                  "                            repostSourceName = UserObject.getUserName(user);\n"
+                  "                            ssb.append(repostSourceName);\n")
+            if ok and t.count(r1) == 1 and "repostSourceName = UserObject.getUserName(user);" not in t:
+                t = t.replace(r1, n1, 1)
+                changed = True
+            r2 = ("getChat(-panel.peerId);\n"
+                  "                            avatar.setChat(chat);\n"
+                  "                            if (chat != null) {\n"
+                  "                                ssb.append(chat.title);\n")
+            n2 = ("getChat(-panel.peerId);\n"
+                  "                            avatar.setChat(chat);\n"
+                  "                            if (chat != null) {\n"
+                  "                                repostSourceName = chat.title;\n"
+                  "                                ssb.append(repostSourceName);\n")
+            if ok and t.count(r2) == 1 and "repostSourceName = chat.title;" not in t:
+                t = t.replace(r2, n2, 1)
+                changed = True
+            r3 = ("                    } else if (currentStory.storyItem.fwd_from.from_name != null) {\n"
+                  "                        ssb.append(currentStory.storyItem.fwd_from.from_name);\n")
+            n3 = ("                    } else if (currentStory.storyItem.fwd_from.from_name != null) {\n"
+                  "                        repostSourceName = currentStory.storyItem.fwd_from.from_name;\n"
+                  "                        ssb.append(repostSourceName);\n")
+            if ok and t.count(r3) == 1 and "repostSourceName = currentStory.storyItem.fwd_from.from_name;" not in t:
+                t = t.replace(r3, n3, 1)
+                changed = True
+            r4 = ("                    headerView.setOnSubtitleClick(v -> {\n"
+                  "                        if (panel.peerId != null) {\n")
+            if ok and t.count(r4) == 1 and "headerView.setSubtitleContentDescription(repostSourceName);\n" not in t:
+                t = t.replace(r4, "                    headerView.setSubtitleContentDescription(repostSourceName);\n" + r4, 1)
+                changed = True
+            # the member (shared-to-story) author as the subtitle's description
+            m0 = "                    final long peerId = DialogObject.getPeerDialogId(currentStory.storyItem.from_id);\n"
+            if ok and "String memberName = null;" not in t and t.count(m0) == 1:
+                t = t.replace(m0, m0 + "                    String memberName = null;\n", 1)
+                changed = True
+            m1 = ("getUser(peerId);\n"
+                  "                        avatar.setUser(user);\n"
+                  "                        ssb.append(UserObject.getUserName(user));\n")
+            w1 = ("getUser(peerId);\n"
+                  "                        avatar.setUser(user);\n"
+                  "                        memberName = UserObject.getUserName(user);\n"
+                  "                        ssb.append(memberName);\n")
+            if ok and t.count(m1) == 1 and "memberName = UserObject.getUserName(user);" not in t:
+                t = t.replace(m1, w1, 1)
+                changed = True
+            m2 = ("getChat(-peerId);\n"
+                  "                        avatar.setChat(chat);\n"
+                  "                        if (chat != null) {\n"
+                  "                            ssb.append(chat.title);\n")
+            w2 = ("getChat(-peerId);\n"
+                  "                        avatar.setChat(chat);\n"
+                  "                        if (chat != null) {\n"
+                  "                            memberName = chat.title;\n"
+                  "                            ssb.append(memberName);\n")
+            if ok and t.count(m2) == 1 and "memberName = chat.title;" not in t:
+                t = t.replace(m2, w2, 1)
+                changed = True
+            m3 = ("                    headerView.setOnSubtitleClick(v -> {\n"
+                  "                        Bundle args = new Bundle();\n")
+            if ok and t.count(m3) == 1 and "headerView.setSubtitleContentDescription(memberName);\n" not in t:
+                t = t.replace(m3, "                    headerView.setSubtitleContentDescription(memberName);\n" + m3, 1)
+                changed = True
+            if ok and changed:
+                target.write_text(t, encoding="utf-8")
+                done = True
+                print("mehran-a11y.patch: redone by hand for the newest Telegram: PeerStoriesView header title/subtitle descriptions")
+        elif target.name == "StoriesUtilities.java" and target.exists():
+            # the avatar's "is it anything at all" question (isAvatarActionable) and the open
+            # action (performAvatarAction) that the fork's a11y avatar explorer calls; the
+            # refactor hunk broke on the TLRPC.User/Chat renames inside checkOnTouchEvent
+            t = target.read_text(encoding="utf-8")
+            if "isAvatarActionable" not in t:
+                methods = (
+                    "        // whether a touch on the avatar is a touch on anything: an avatar that neither holds a\n"
+                    "        // story nor leads to a community lets the touch through to whatever is underneath it.\n"
+                    "        // The touch asks this as the finger goes down; anything that reaches the avatar another\n"
+                    "        // way has to ask it too.\n"
+                    "        public boolean isAvatarActionable() {\n"
+                    "            if (dialogId == UserConfig.getInstance(UserConfig.selectedAccount).clientUserId) {\n"
+                    "                return false;\n"
+                    "            }\n"
+                    "            final MessagesController messagesController = MessagesController.getInstance(UserConfig.selectedAccount);\n"
+                    "            final StoriesController storiesController = messagesController.getStoriesController();\n"
+                    "            TLGen_User user = null;\n"
+                    "            TLGen_Chat chat = null;\n"
+                    "            if (dialogId > 0) {\n"
+                    "                user = messagesController.getUser(dialogId);\n"
+                    "            } else {\n"
+                    "                chat = messagesController.getChat(-dialogId);\n"
+                    "            }\n"
+                    "            if (isAvatarClickable(dialogId, chat, user)) {\n"
+                    "                return true;\n"
+                    "            }\n"
+                    "            if (drawHiddenStoriesAsSegments) {\n"
+                    "                return storiesController.hasHiddenStories();\n"
+                    "            }\n"
+                    "            if (dialogId > 0) {\n"
+                    "                return storiesController.hasStories(dialogId) || user != null && !user.stories_unavailable && user.stories_max_id != null && user.stories_max_id.max_id > 0;\n"
+                    "            }\n"
+                    "            return storiesController.hasStories(dialogId) || chat != null && !chat.stories_unavailable && chat.stories_max_id != null && chat.stories_max_id.max_id > 0;\n"
+                    "        }\n"
+                    "\n"
+                    "        // what the touch does once the finger comes up again\n"
+                    "        public void performAvatarAction(View view) {\n"
+                    "            child = view;\n"
+                    "            processOpenStory(view);\n"
+                    "        }\n"
+                    "\n"
+                )
+                anchor = "        public boolean checkOnTouchEvent(MotionEvent event, View view) {\n"
+                old_body = (
+                    "            child = view;\n"
+                    "            StoriesController storiesController = MessagesController.getInstance(UserConfig.selectedAccount).getStoriesController();\n"
+                    "            if (event.getAction() == MotionEvent.ACTION_DOWN && originalAvatarRect.contains(event.getX(), event.getY())) {\n"
+                    "                TLGen_User user = null;\n"
+                    "                TLGen_Chat chat = null;\n"
+                    "                if (dialogId > 0) {\n"
+                    "                    user = MessagesController.getInstance(UserConfig.selectedAccount).getUser(dialogId);\n"
+                    "                } else {\n"
+                    "                    chat = MessagesController.getInstance(UserConfig.selectedAccount).getChat(-dialogId);\n"
+                    "                }\n"
+                    "                boolean hasStories;\n"
+                    "\n"
+                    "                if (isAvatarClickable(dialogId, chat, user)) {\n"
+                    "                    hasStories = true;\n"
+                    "                } else if (drawHiddenStoriesAsSegments) {\n"
+                    "                    hasStories = storiesController.hasHiddenStories();\n"
+                    "                } else {\n"
+                    "                    if (dialogId > 0) {\n"
+                    "                        hasStories = (MessagesController.getInstance(UserConfig.selectedAccount).getStoriesController().hasStories(dialogId) || user != null && !user.stories_unavailable && user.stories_max_id != null && user.stories_max_id.max_id > 0);\n"
+                    "                    } else {\n"
+                    "                        hasStories = (MessagesController.getInstance(UserConfig.selectedAccount).getStoriesController().hasStories(dialogId) || chat != null && !chat.stories_unavailable && chat.stories_max_id != null && chat.stories_max_id.max_id > 0);\n"
+                    "                    }\n"
+                    "                }\n"
+                    "                if (dialogId != UserConfig.getInstance(UserConfig.selectedAccount).clientUserId && hasStories) {\n"
+                )
+                new_body = (
+                    "            child = view;\n"
+                    "            if (event.getAction() == MotionEvent.ACTION_DOWN && originalAvatarRect.contains(event.getX(), event.getY())) {\n"
+                    "                if (isAvatarActionable()) {\n"
+                )
+                if t.count(anchor) == 1 and t.count(old_body) == 1:
+                    t = t.replace(old_body, new_body, 1)
+                    t = t.replace(anchor, methods + anchor, 1)
+                    target.write_text(t, encoding="utf-8")
+                    done = True
+                    print("mehran-a11y.patch: redone by hand for the newest Telegram: StoriesUtilities isAvatarActionable/performAvatarAction")
+        elif target.name == "ThemePreviewActivity.java" and target.exists():
+            # names for the wallpaper editor's two toolbar buttons; the lines themselves
+            # survived 13.5.0, only the wider hunk context around them changed
+            t = target.read_text(encoding="utf-8")
+            ok = True
+            changed = False
+            a = "                        menu2.addItem(OPTION_PHOTO_EDIT, R.drawable.msg_header_draw);\n"
+            if "AccDescrPhotoEditor" not in t:
+                if t.count(a) != 1:
+                    ok = False
+                else:
+                    t = t.replace(a, "                        menu2.addItem(OPTION_PHOTO_EDIT, R.drawable.msg_header_draw).setContentDescription(LocaleController.getString(R.string.AccDescrPhotoEditor));\n", 1)
+                    changed = True
+            b = "                    menu2.addItem(5, R.drawable.msg_header_share);\n"
+            if ok and "R.string.ShareFile" not in t:
+                if t.count(b) != 1:
+                    ok = False
+                else:
+                    t = t.replace(b, "                    menu2.addItem(5, R.drawable.msg_header_share).setContentDescription(LocaleController.getString(R.string.ShareFile));\n", 1)
+                    changed = True
+            if ok and changed:
+                target.write_text(t, encoding="utf-8")
+                done = True
+                print("mehran-a11y.patch: redone by hand for the newest Telegram: ThemePreviewActivity toolbar button names")
         if done:
             rp.unlink()
         else:
@@ -231,6 +507,68 @@ def _fix_patch_for_new_header(patch: Path) -> Path:
     tmp.close()
     print("mehran-a11y.patch: adapted for the rebuilt attach sheet header (the fork's done hunks are re-done by hand below)")
     return Path(tmp.name)
+
+
+# Telegram 13.5.0 moved the core TL schema classes out of TLRPC.java into the generated
+# org.telegram.tlgen package: TLRPC.User became TLGen_User, TLRPC.TL_dialogFolder became
+# TLGen_Dialog_dialogFolder and so on, while TLRPC.java kept only the legacy-layer classes
+# (TL_messageMediaPhoto..., and the abstract bases Message, Document, MessageEntity... are
+# still TLRPC.X). The fork patch and some of our own steps below are written against the old
+# spelling, so every renamed reference is rewritten here. Word boundaries keep User/UserFull
+# and the kept TLRPC types apart.
+_TLGEN_RENAME = (
+    ("TLRPC.User", "TLGen_User"),
+    ("TLRPC.Chat", "TLGen_Chat"),
+    ("TLRPC.Dialog", "TLGen_Dialog"),
+    ("TLRPC.Peer", "TLGen_Peer"),
+    ("TLRPC.PollResults", "TLGen_PollResults"),
+    ("TLRPC.ChatFull", "TLGen_ChatFull"),
+    ("TLRPC.UserFull", "TLGen_UserFull"),
+    ("TLRPC.GeoPoint", "TLGen_GeoPoint"),
+    ("TLRPC.GroupCallParticipant", "TLGen_GroupCallParticipant"),
+    ("TLRPC.WebPage", "TLGen_WebPage"),
+    ("TLRPC.messages_Dialogs", "TLGen_messages_Dialogs"),
+    ("TLRPC.TodoItem", "TLGen_TodoItem"),
+    ("TLRPC.DraftMessage", "TLGen_DraftMessage"),
+    ("TLRPC.TL_attachMenuBots", "TLGen_AttachMenuBots_attachMenuBots"),
+    ("TLRPC.TL_availableEffect", "TLGen_AvailableEffect"),
+    ("TLRPC.TL_dialogFolder", "TLGen_Dialog_dialogFolder"),
+    ("TLRPC.TL_messageActionPinMessage", "TLGen_MessageAction_messageActionPinMessage"),
+    ("TLRPC.TL_messageActionPollAppendAnswer", "TLGen_MessageAction_messageActionPollAppendAnswer"),
+    ("TLRPC.TL_messageActionPollDeleteAnswer", "TLGen_MessageAction_messageActionPollDeleteAnswer"),
+    ("TLRPC.TL_wallPaper", "TLGen_WallPaper_wallPaper"),
+    ("TLRPC.TL_webPagePending", "TLGen_WebPage_webPagePending"),
+)
+_TLGEN_RENAME_RE = [(re.compile(re.escape(a) + r"\b"), b) for a, b in _TLGEN_RENAME]
+
+
+def _tlgen_rename_fixup() -> None:
+    """Rename the moved TL schema references (fork patch + our own steps write the old names)
+    and give files that come to use a TLGen_ type the org.telegram.tlgen wildcard import.
+    Called right after the fork patch and once more at the very end, so both the fork's
+    inserted code and our own is covered."""
+    changed = 0
+    imports = 0
+    for p in (ROOT / "src/main/java").rglob("*.java"):
+        if p.name.endswith(".rej"):
+            continue
+        try:
+            t = p.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        new = t
+        for rx, repl in _TLGEN_RENAME_RE:
+            new = rx.sub(repl, new)
+        if "TLGen_" in new and "org.telegram.tlgen" not in new and "package org.telegram.tlgen" not in new:
+            m = list(re.finditer(r"(?m)^import [^\n]*;\n", new))
+            if m:
+                pos = m[-1].end()
+                new = new[:pos] + "import org.telegram.tlgen.*;\n" + new[pos:]
+                imports += 1
+        if new != t:
+            p.write_text(new, encoding="utf-8")
+            changed += 1
+    print("TLGen rename fixup: %d file(s) rewritten, %d import(s) added" % (changed, imports))
 
 
 def _port_header_done_button_a11y() -> None:
@@ -1658,7 +1996,7 @@ def patch_forward_menu_extras() -> None:
     # IS_FORWARD_NO_QUOTE, so checking `if "IS_FORWARD_NO_QUOTE" not in t`
     # is not sufficient to detect the field declaration.
     if "public static boolean IS_FORWARD_NO_QUOTE" not in t:
-        anchor="protected TLRPC.Chat currentChat;"
+        anchor="protected TLGen_Chat currentChat;"
         if anchor in t:
             t=t.replace(anchor,"public static boolean IS_FORWARD_NO_QUOTE = false;\n    "+anchor,1)
             print("IS_FORWARD_NO_QUOTE field OK")
@@ -3793,17 +4131,17 @@ def patch_reply_voice_archive() -> None:
          "            return;\n"
          "        }\n"
          "        if (did > 0) {\n"
-         "            final TLRPC.User u = controller.getUser(did);\n"
+         "            final TLGen_User u = controller.getUser(did);\n"
          "            if (u != null) {\n"
          "                sb.append(u.self ? getString(R.string.SavedMessages) : ContactsController.formatName(u.first_name, u.last_name)).append(\". \");\n"
          "            }\n"
          "        } else {\n"
-         "            final TLRPC.Chat c = controller.getChat(-did);\n"
+         "            final TLGen_Chat c = controller.getChat(-did);\n"
          "            if (c != null) {\n"
          "                sb.append(c.title).append(\". \");\n"
          "            }\n"
          "            if (!message.isOut() && message.isFromUser() && message.messageOwner.action == null) {\n"
-         "                final TLRPC.User from = controller.getUser(message.messageOwner.from_id.user_id);\n"
+         "                final TLGen_User from = controller.getUser(message.messageOwner.from_id.user_id);\n"
          "                if (from != null) {\n"
          "                    sb.append(ContactsController.formatName(from.first_name, from.last_name)).append(\". \");\n"
          "                }\n"
@@ -4626,7 +4964,7 @@ def patch_contacts_list_accessibility() -> None:
         uc,
         "        if (adminTextView != null && adminTextView.getVisibility() == VISIBLE) {\n"
         "            CharSequence admin = adminTextView.getText();\n",
-        "        if (a11yAnnounceMutual && currentObject instanceof TLRPC.User && ((TLRPC.User) currentObject).mutual_contact) {\n"
+        "        if (a11yAnnounceMutual && currentObject instanceof TLGen_User && ((TLGen_User) currentObject).mutual_contact) {\n"
         "            if (sb.length() > 0) sb.append(\", \");\n"
         "            sb.append(LocaleController.getString(R.string.A11yMutualContact)); // a11y-fork\n"
         "        }\n"
@@ -5752,12 +6090,12 @@ def patch_every_node_long_click() -> None:
             print("ChatActivity createMenu reply-jump guard already patched")
         else:
             edits = [
-                ("            if (message.messageOwner.action instanceof TLRPC.TL_messageActionPollAppendAnswer) {\n                if (message.getReplyMsgId() != 0) {",
-                 "            if (!longpress && message.messageOwner.action instanceof TLRPC.TL_messageActionPollAppendAnswer) { // " + marker + "\n                if (message.getReplyMsgId() != 0) {"),
-                ("            if (message.messageOwner.action instanceof TLRPC.TL_messageActionPollDeleteAnswer) {\n                if (message.getReplyMsgId() != 0) {",
-                 "            if (!longpress && message.messageOwner.action instanceof TLRPC.TL_messageActionPollDeleteAnswer) {\n                if (message.getReplyMsgId() != 0) {"),
-                ("            if (message.messageOwner.action instanceof TLRPC.TL_messageActionPinMessage || isGiveawayResultsMessage) {\n",
-                 "            if (!longpress && (message.messageOwner.action instanceof TLRPC.TL_messageActionPinMessage || isGiveawayResultsMessage)) {\n"),
+                ("            if (message.messageOwner.action instanceof TLGen_MessageAction_messageActionPollAppendAnswer) {\n                if (message.getReplyMsgId() != 0) {",
+                 "            if (!longpress && message.messageOwner.action instanceof TLGen_MessageAction_messageActionPollAppendAnswer) { // " + marker + "\n                if (message.getReplyMsgId() != 0) {"),
+                ("            if (message.messageOwner.action instanceof TLGen_MessageAction_messageActionPollDeleteAnswer) {\n                if (message.getReplyMsgId() != 0) {",
+                 "            if (!longpress && message.messageOwner.action instanceof TLGen_MessageAction_messageActionPollDeleteAnswer) {\n                if (message.getReplyMsgId() != 0) {"),
+                ("            if (message.messageOwner.action instanceof TLGen_MessageAction_messageActionPinMessage || isGiveawayResultsMessage) {\n",
+                 "            if (!longpress && (message.messageOwner.action instanceof TLGen_MessageAction_messageActionPinMessage || isGiveawayResultsMessage)) {\n"),
             ]
             ok = 0
             for o, n in edits:
@@ -6427,9 +6765,9 @@ def patch_category_filter() -> None:
         "DialogsActivity category filter refresh")
     _gate_once(
         da,
-        "    public ArrayList<TLRPC.Dialog> getDialogsArray(int currentAccount, int dialogsType, int folderId, boolean frozen) {\n",
-        "    public ArrayList<TLRPC.Dialog> getDialogsArray(int currentAccount, int dialogsType, int folderId, boolean frozen) {\n"
-        "        final ArrayList<TLRPC.Dialog> a11yBase = a11yGetDialogsArrayBase(currentAccount, dialogsType, folderId, frozen);\n"
+        "    public ArrayList<TLGen_Dialog> getDialogsArray(int currentAccount, int dialogsType, int folderId, boolean frozen) {\n",
+        "    public ArrayList<TLGen_Dialog> getDialogsArray(int currentAccount, int dialogsType, int folderId, boolean frozen) {\n"
+        "        final ArrayList<TLGen_Dialog> a11yBase = a11yGetDialogsArrayBase(currentAccount, dialogsType, folderId, frozen);\n"
         "        // a11y-fork: category filter of the main chat list (setting, default OFF)\n"
         "        if (a11yBase == null || !org.telegram.messenger.A11yConfig.getCategoryFilter() || org.telegram.messenger.A11yConfig.categoryFilterValue == 0\n"
         "                || initialDialogsType != DIALOGS_TYPE_DEFAULT || onlySelect || folderId != 0 || communityId != 0\n"
@@ -6439,17 +6777,17 @@ def patch_category_filter() -> None:
         "        return a11yFilterByCategory(a11yBase, currentAccount);\n"
         "    }\n"
         "\n"
-        "    private ArrayList<TLRPC.Dialog> a11yGetDialogsArrayBase(int currentAccount, int dialogsType, int folderId, boolean frozen) {\n",
+        "    private ArrayList<TLGen_Dialog> a11yGetDialogsArrayBase(int currentAccount, int dialogsType, int folderId, boolean frozen) {\n",
         "DialogsActivity category filter in getDialogsArray")
     funcs = (
         "    // a11y-fork: category filter -- 0 all, 1 private chats, 2 groups, 3 channels, 4 bots, 5 unread, 6 read\n"
-        "    private ArrayList<TLRPC.Dialog> a11yFilterByCategory(ArrayList<TLRPC.Dialog> base, int account) {\n"
+        "    private ArrayList<TLGen_Dialog> a11yFilterByCategory(ArrayList<TLGen_Dialog> base, int account) {\n"
         "        final int cat = org.telegram.messenger.A11yConfig.categoryFilterValue;\n"
-        "        final ArrayList<TLRPC.Dialog> out = new ArrayList<>();\n"
+        "        final ArrayList<TLGen_Dialog> out = new ArrayList<>();\n"
         "        final MessagesController mc = MessagesController.getInstance(account);\n"
         "        for (int i = 0; i < base.size(); i++) {\n"
-        "            final TLRPC.Dialog d = base.get(i);\n"
-        "            if (d == null || d instanceof TLRPC.TL_dialogFolder) {\n"
+        "            final TLGen_Dialog d = base.get(i);\n"
+        "            if (d == null || d instanceof TLGen_Dialog_dialogFolder) {\n"
         "                continue;\n"
         "            }\n"
         "            boolean match;\n"
@@ -6459,10 +6797,10 @@ def patch_category_filter() -> None:
         "            } else if (DialogObject.isEncryptedDialog(d.id)) {\n"
         "                match = cat == 1;\n"
         "            } else if (DialogObject.isUserDialog(d.id)) {\n"
-        "                final TLRPC.User u = mc.getUser(d.id);\n"
+        "                final TLGen_User u = mc.getUser(d.id);\n"
         "                match = cat == (u != null && u.bot ? 4 : 1);\n"
         "            } else {\n"
-        "                final TLRPC.Chat c = mc.getChat(-d.id);\n"
+        "                final TLGen_Chat c = mc.getChat(-d.id);\n"
         "                if (c == null) {\n"
         "                    match = false;\n"
         "                } else if (ChatObject.isChannelAndNotMegaGroup(c)) {\n"
@@ -7208,7 +7546,7 @@ def patch_old_menu_extras() -> None:
     t = da.read_text(encoding="utf-8")
     th_start = "        final boolean isCurrentThemeDark;\n        if (resourceProvider != null) {\n"
     th_end = "        io.addGap();\n        io.add(R.drawable.outline_groups_24, getString(R.string.NewGroup)"
-    bt_start = "        TLRPC.TL_attachMenuBots menuBots = MediaDataController.getInstance(UserConfig.selectedAccount).getAttachMenuBots();\n"
+    bt_start = "        TLGen_AttachMenuBots_attachMenuBots menuBots = MediaDataController.getInstance(UserConfig.selectedAccount).getAttachMenuBots();\n"
     bt_end = "        if (getUserConfig().showCallsTab) {\n"
     if t.count(bt_end) != 1:
         bt_end = "        if (getMessagesController().callsTabShown()) {\n"  # Telegram 13.4
@@ -7513,7 +7851,7 @@ def patch_sender_options_menu() -> None:
         "                        icons.add(R.drawable.msg_search);\n"
         "                    }\n"
         "                } else if (a11yFromId < 0) {\n"
-        "                    final TLRPC.Chat a11yFromChat = getMessagesController().getChat(-a11yFromId);\n"
+        "                    final TLGen_Chat a11yFromChat = getMessagesController().getChat(-a11yFromId);\n"
         "                    if (a11yFromChat != null) {\n"
         "                        items.add(LocaleController.getString(R.string.OpenProfile));\n"
         "                        options.add(207);\n"
@@ -7565,7 +7903,7 @@ def patch_sender_options_menu() -> None:
         "                    final long a11yFrom = a11yMsg != null ? a11yMsg.getFromChatId() : 0;\n"
         "                    final ChatMessageCellDelegate a11yDelegate = getChatMessageCellDelegate();\n"
         "                    if (a11yFrom > 0) {\n"
-        "                        final TLRPC.User a11yUser = getMessagesController().getUser(a11yFrom);\n"
+        "                        final TLGen_User a11yUser = getMessagesController().getUser(a11yFrom);\n"
         "                        if (a11yUser != null) {\n"
         "                            if (option == 207) {\n"
         "                                a11yDelegate.openProfile(a11yUser);\n"
@@ -7582,7 +7920,7 @@ def patch_sender_options_menu() -> None:
         "                            }\n"
         "                        }\n"
         "                    } else if (a11yFrom < 0) {\n"
-        "                        final TLRPC.Chat a11yChat = getMessagesController().getChat(-a11yFrom);\n"
+        "                        final TLGen_Chat a11yChat = getMessagesController().getChat(-a11yFrom);\n"
         "                        if (a11yChat != null) {\n"
         "                            if (option == 207) {\n"
         "                                a11yDelegate.openProfile(a11yChat);\n"
@@ -7753,13 +8091,13 @@ def patch_dialogs_select_all() -> None:
         "                return;\n"
         "            }\n"
         "            final ViewPage page = viewPages[0];\n"
-        "            final ArrayList<TLRPC.Dialog> list = getDialogsArray(currentAccount, page.dialogsType, folderId, dialogsListFrozen);\n"
+        "            final ArrayList<TLGen_Dialog> list = getDialogsArray(currentAccount, page.dialogsType, folderId, dialogsListFrozen);\n"
         "            if (list == null) {\n"
         "                return;\n"
         "            }\n"
         "            for (int i = 0; i < list.size(); i++) {\n"
-        "                final TLRPC.Dialog d = list.get(i);\n"
-        "                if (d == null || d instanceof TLRPC.TL_dialogFolder || d.id == 0) {\n"
+        "                final TLGen_Dialog d = list.get(i);\n"
+        "                if (d == null || d instanceof TLGen_Dialog_dialogFolder || d.id == 0) {\n"
         "                    continue;\n"
         "                }\n"
         "                if (onlySelect && getMessagesController().isForum(d.id)) {\n"
@@ -8468,9 +8806,9 @@ def patch_round3_category_folders() -> None:
         print("DialogsActivity category folders already patched")
         return
     # filter: a folder is chosen -> its own dialogs
-    old = ("    private ArrayList<TLRPC.Dialog> a11yFilterByCategory(ArrayList<TLRPC.Dialog> base, int account) {\n"
+    old = ("    private ArrayList<TLGen_Dialog> a11yFilterByCategory(ArrayList<TLGen_Dialog> base, int account) {\n"
            "        final int cat = org.telegram.messenger.A11yConfig.categoryFilterValue;\n"
-           "        final ArrayList<TLRPC.Dialog> out = new ArrayList<>();\n"
+           "        final ArrayList<TLGen_Dialog> out = new ArrayList<>();\n"
            "        final MessagesController mc = MessagesController.getInstance(account);\n")
     if t.count(old) != 1:
         print("WARN: DialogsActivity a11yFilterByCategory anchor not found (category folders)")
@@ -8482,8 +8820,8 @@ def patch_round3_category_folders() -> None:
                  "                return base;\n"
                  "            }\n"
                  "            for (int i = 0; i < a11yFolder.dialogs.size(); i++) {\n"
-                 "                final TLRPC.Dialog fd = a11yFolder.dialogs.get(i);\n"
-                 "                if (fd != null && !(fd instanceof TLRPC.TL_dialogFolder)) {\n"
+                 "                final TLGen_Dialog fd = a11yFolder.dialogs.get(i);\n"
+                 "                if (fd != null && !(fd instanceof TLGen_Dialog_dialogFolder)) {\n"
                  "                    out.add(fd);\n"
                  "                }\n"
                  "            }\n"
@@ -8815,6 +9153,7 @@ def main() -> int:
         return 1
     print("Using scripts dir:", SCRIPTS.resolve())
     apply_mehran_patch()
+    _tlgen_rename_fixup()
     patch_gradle_agp9_compat()
     patch_twidget_submodule()
     MEHRAN = Path("telegram/.a11y-mehran-applied").exists()
@@ -8917,6 +9256,7 @@ def main() -> int:
     # (Selected / Bot Buttons / Forwarded to Saved / Accessible settings ...).
     patch_provider_port()
     patch_a11y_localization()
+    _tlgen_rename_fixup()
     print("A11y REAL patches done")
     return 0
 
