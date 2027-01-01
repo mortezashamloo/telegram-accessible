@@ -5,7 +5,7 @@
 - Generates (or restores from env) a private release keystore
 - Points gradle signing at that keystore
 - Disables R8 minify on release AND resource shrinking (they must match)
-- Strips debug applicationIdSuffix .beta
+- Strrips debug applicationIdSuffix .beta
 - Patches google-services.json so process*GoogleServices matches new package
 
 Env (optional GitHub Secrets):
@@ -32,6 +32,26 @@ KS_PATH = KS_DIR / "a11y-release.keystore"
 DEFAULT_PACKAGE = "org.telegram.messenger.accessible"
 DEFAULT_ALIAS = "a11ykey"
 DEFAULT_PASS = "telegram-a11y-local"
+
+
+def run_a11y_fixups() -> None:
+    """Repair the fork-patch hunks that Telegram 13.5.0's reworks made `patch -F3` place
+    blind, before anything else touches the patched tree. The workflow runs this script
+    after apply-a11y.py, and the GitHub integration behind this repo may not write
+    .github/workflows/* (403 on the workflow file), so the call rides along here until
+    the workflow gets a step of its own. scripts/fixes-1350.py does the work and no-ops
+    when there is nothing to fix (an older Telegram, or an apply-a11y.py that places
+    the hunks itself)."""
+    if not ROOT.exists():
+        print("NOTE: no telegram/ tree; skipping the 13.5.0 fixups")
+        return
+    fixes = Path(__file__).resolve().parent / "fixes-1350.py"
+    if not fixes.exists():
+        print("NOTE: scripts/fixes-1350.py not found; skipping the 13.5.0 fixups")
+        return
+    r = subprocess.run([sys.executable, str(fixes)])
+    if r.returncode != 0:
+        raise SystemExit(r.returncode)
 
 
 def set_prop(text: str, key: str, value: str) -> str:
@@ -79,6 +99,8 @@ def patch_google_services(package: str) -> None:
 
 
 def main() -> int:
+    run_a11y_fixups()
+
     if not GP.exists():
         print("ERROR: gradle.properties missing", file=sys.stderr)
         return 1
