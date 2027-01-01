@@ -21,6 +21,18 @@ offset) -- and landed in the middle of other code, which broke the compile:
 - ResaleGiftsFragment.java: the filter-pill a11y block landed inside updateCollapse(), where
   the filter and pill it names are not even in scope. The pills themselves are gone from
   13.5.0's rewritten UI (sort/model/backdrop/pattern buttons instead), so the block is removed.
+- ChatActionCell.java: the fork's gift-offer/wallet/star-gift accessibility block (offered
+  actions plus the three tap handlers) names onchainOffer, OnchainGiftOffers, walletActionLayout
+  and starGiftLayout, none of which exist any more in 13.5.0's rewritten ChatActionCell, so the
+  block cannot compile there; it is removed whole. On a Telegram that still has the feature
+  (the fork's own 13.2.x tree) nothing is removed.
+- everywhere: the classic drawer's bot entries and the story media-area descriptions still
+  spell a few TL classes the pre-tlgen way (TLRPC.TL_attachMenuBot, TLRPC.TL_attachMenuBotIcon,
+  TLRPC.TL_availableReaction, TLRPC.TL_messages_toggleBotInAttachMenu and the TL_stories media
+  areas), names 13.5.0 moved into the generated org.telegram.tlgen package that apply-a11y.py's
+  rename table does not know yet -- javac rejects them with `cannot find symbol`. They are
+  rewritten here, tree-wide, with word boundaries; on a Telegram whose TLRPC.java has no TLGen_
+  names (13.4.x and older) the old spellings are the correct ones and nothing is touched.
 
 Run this after scripts/apply-a11y.py, on the tree it leaves behind (cwd = the parent of
 telegram/, the same place apply-a11y.py runs from). It is idempotent: on a Telegram where
@@ -157,14 +169,151 @@ def _fix_resale_gifts() -> None:
     print("fixes-1350: ResaleGiftsFragment.java: removed the filter-pill a11y block (13.5.0's rewritten UI has no filter pills, and it landed out of scope anyway)")
 
 
+_TLGEN_MISSING = (
+    ("TLRPC.TL_attachMenuBot", "TLGen_AttachMenuBot_attachMenuBot"),
+    ("TLRPC.TL_attachMenuBotIcon", "TLGen_AttachMenuBotIcon"),
+    ("TLRPC.TL_availableReaction", "TLGen_AvailableReaction"),
+    ("TLRPC.TL_messages_toggleBotInAttachMenu", "TLMethod_messages_toggleBotInAttachMenu"),
+    ("TL_stories.MediaArea", "TLGen_MediaArea"),
+    ("TL_stories.TL_mediaAreaChannelPost", "TLGen_MediaArea_mediaAreaChannelPost"),
+    ("TL_stories.TL_mediaAreaUrl", "TLGen_MediaArea_mediaAreaUrl"),
+    ("TL_stories.TL_mediaAreaVenue", "TLGen_MediaArea_mediaAreaVenue"),
+    ("TL_stories.TL_mediaAreaGeoPoint", "TLGen_MediaArea_mediaAreaGeoPoint"),
+    ("TL_stories.TL_mediaAreaStarGift", "TLGen_MediaArea_mediaAreaStarGift"),
+    ("TL_stories.TL_mediaAreaWeather", "TLGen_MediaArea_mediaAreaWeather"),
+)
+
+
+def _tlgen_missing_renames() -> None:
+    """Rewrite the moved TL schema names apply-a11y.py's rename table does not know
+    yet, on the finished tree, in every Java file. Word boundaries keep the pairs
+    apart (TL_attachMenuBot never touches TL_attachMenuBots). Files that come to
+    use TLGen_ types get the org.telegram.tlgen wildcard import, the way
+    apply-a11y.py does it. Guarded: on a Telegram whose TLRPC.java has no TLGen_
+    names at all (13.4.x and older) nothing is rewritten."""
+    import re
+    tlrpc = Path("telegram/TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java")
+    if not tlrpc.exists():
+        return
+    if "TLGen_" not in tlrpc.read_text(encoding="utf-8", errors="replace"):
+        return
+    rxs = [(re.compile(re.escape(a) + r"\b"), b) for a, b in _TLGEN_MISSING]
+    root = Path("telegram/TMessagesProj/src/main/java")
+    files = renames = imports = 0
+    for p in root.rglob("*.java"):
+        try:
+            t = p.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        new = t
+        n = 0
+        for rx, repl in rxs:
+            new, k = rx.subn(repl, new)
+            n += k
+        if n == 0:
+            continue
+        if "TLGen_" in new and "org.telegram.tlgen" not in new and "package org.telegram.tlgen" not in new:
+            m = list(re.finditer(r"(?m)^import [^\n]*;\n", new))
+            if m:
+                pos = m[-1].end()
+                new = new[:pos] + "import org.telegram.tlgen.*;\n" + new[pos:]
+                imports += 1
+        p.write_text(new, encoding="utf-8")
+        files += 1
+        renames += n
+    if renames:
+        print("fixes-1350: rewrote %d pre-tlgen name(s) in %d file(s), added %d tlgen import(s)"
+              % (renames, files, imports))
+
+
+def _fix_story_media_areas() -> None:
+    f = Path("telegram/TMessagesProj/src/main/java/org/telegram/ui/Stories/StoryMediaAreasView.java")
+    if not f.exists():
+        return
+    t = f.read_text(encoding="utf-8")
+    # 13.5.0 carries the fork's lastMediaAreas field upstream now (as TLGen_MediaArea);
+    # the fork patch adds it a second time and javac rejects the duplicate. The fork's
+    # copy is the one that follows its getAreaContentDescription method; upstream's own
+    # field stays.
+    field = "    private ArrayList<TLGen_MediaArea> lastMediaAreas;\n"
+    if t.count(field) != 2:
+        return  # the fork's own tree (only the patch's copy) or nothing landed: leave it
+    method = "    private static String getAreaContentDescription("
+    i = t.find(method)
+    if i == -1:
+        return
+    j = t.find(field, i)
+    if j == -1:
+        return
+    t = t[:j] + t[j + len(field):]
+    f.write_text(t, encoding="utf-8")
+    print("fixes-1350: StoryMediaAreasView.java: removed the fork's duplicate lastMediaAreas field (13.5.0 has its own now)")
+
+
+def _fix_chat_action_cell() -> None:
+    f = Path("telegram/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatActionCell.java")
+    if not f.exists():
+        return
+    t = f.read_text(encoding="utf-8")
+    # the feature this block describes still exists on the fork's own 13.2.x base: leave it alone
+    if "boolean hasWalletActionLayout(" in t:
+        return
+    removed = []
+
+    # the offered actions (onchain gift offer, wallet transfer, star gift) inside
+    # onInitializeAccessibilityNodeInfo
+    start = "        if (onchainOffer != null) {\n"
+    end = ("            info.addAction(new AccessibilityNodeInfo.AccessibilityAction("
+           "AccessibilityNodeInfo.ACTION_CLICK, starGiftLayout.getAccessibilityButtonLabel()));\n"
+           "        }\n")
+    i = t.find(start)
+    if i != -1 and t.count(start) == 1:
+        j = t.find(end, i)
+        if j != -1 and t.count(end) == 1:
+            span = t[i:j + len(end)]
+            if span.count("{") == span.count("}"):
+                t = t[:i] + t[j + len(end):]
+                removed.append("the obsolete gift-offer/wallet/star-gift actions block")
+            else:
+                print("fixes-1350: ChatActionCell offered block is left as it landed: unbalanced braces")
+        else:
+            print("fixes-1350: ChatActionCell offered block is left as it landed: its end marker is not found")
+
+    # the matching tap handlers at the top of the fork's performAccessibilityAction
+    start2 = "        if (action == AccessibilityNodeInfo.ACTION_CLICK && onchainOffer != null) {\n"
+    end2 = ("            starGiftLayout.performAccessibilityClick();\n"
+            "            return true;\n"
+            "        }\n")
+    i = t.find(start2)
+    if i != -1 and t.count(start2) == 1:
+        j = t.find(end2, i)
+        if j != -1:
+            span = t[i:j + len(end2)]
+            if span.count("{") == span.count("}"):
+                t = t[:i] + t[j + len(end2):]
+                removed.append("the matching tap handlers in performAccessibilityAction")
+            else:
+                print("fixes-1350: ChatActionCell tap handlers are left as they landed: unbalanced braces")
+        else:
+            print("fixes-1350: ChatActionCell tap handlers are left as they landed: their end marker is not found")
+
+    if removed:
+        f.write_text(t, encoding="utf-8")
+        for r in removed:
+            print("fixes-1350: ChatActionCell.java: removed %s (13.5.0's rewritten ChatActionCell has none of what they name)" % r)
+
+
 def main() -> int:
     if not Path("telegram/TMessagesProj").exists():
         print("ERROR: telegram/TMessagesProj not found (run this from the parent of telegram/, after scripts/apply-a11y.py)")
         return 1
+    _tlgen_missing_renames()
+    _fix_story_media_areas()
     _fix_messages_controller()
     _fix_instant_camera()
     _fix_dialogs_swipe()
     _fix_resale_gifts()
+    _fix_chat_action_cell()
     print("fixes-1350 done")
     return 0
 
